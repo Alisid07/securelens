@@ -207,6 +207,30 @@ Add to your GitHub Actions workflow:
 
 ---
 
+## Reproducible Rule Benchmark
+
+Run the built-in synthetic benchmark locally:
+
+```bash
+python -m securelens benchmark
+python -m securelens benchmark --format json --output benchmark-results.json
+```
+
+The versioned dataset in `benchmarks/cases.json` labels vulnerable and safe
+snippets. The report includes precision, recall, F1, false-positive rate,
+per-rule counts, and elapsed scan time. CI runs the same benchmark as a
+regression smoke check. These examples are intentionally small and synthetic;
+their scores are not representative of real-world detection accuracy and should
+not be presented as such.
+
+The report includes a static-only versus summary-enabled comparison. At present,
+the LLM interface returns narrative summaries but cannot add, suppress, or
+reclassify findings, so the detection metrics are expected to match. The
+summary-enabled run uses SecureLens' deterministic offline mock by default;
+this is not a measurement of a real model's security detection quality.
+
+---
+
 ## Built-in Rules
 
 | ID    | Severity | CWE      | Description                          |

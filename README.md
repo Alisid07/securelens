@@ -95,8 +95,8 @@ SecureLens — Scan Complete
 │     ┌───────┴────────┐                           │
 │     ▼                ▼                           │
 │  Static Rules    LLM Client                      │
-│  (10 regex +     (MockLLMClient / OpenAI /       │
-│   AST patterns)   Anthropic — swappable)         │
+│  (10 regex       (MockLLMClient / OpenAI /       │
+│   rules)          Anthropic — swappable)         │
 │                                                  │
 │         ┌────────────────┐                       │
 │         │   Reporter     │                       │

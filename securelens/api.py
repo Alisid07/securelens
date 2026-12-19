@@ -25,6 +25,7 @@ except ImportError:
         "  pip install securelens[web]"
     )
 
+from .exceptions import LLMProviderError, LLMTimeoutError, LLMVerificationError
 from .scanner import Scanner, PYTHON_RULES
 
 
@@ -52,7 +53,8 @@ class ScanRequest(BaseModel):
     code:     str
     filename: Optional[str] = "snippet.py"
     language: Optional[str] = "python"
-    use_llm:  Optional[bool] = True
+    use_llm:  bool = False
+    verify_findings: bool = False
 
 
 class HealthResponse(BaseModel):
@@ -79,12 +81,27 @@ def scan(request: ScanRequest):
     if not request.code.strip():
         raise HTTPException(status_code=400, detail="Code cannot be empty.")
 
-    result = _scanner.scan_code(
-        code=request.code,
-        filename=request.filename or "snippet.py",
-        language=request.language or "python",
-        use_llm=request.use_llm if request.use_llm is not None else True,
-    )
+    try:
+        scanner = _scanner
+        if request.verify_findings:
+            from .llm import create_llm_client
+
+            scanner = Scanner(llm_client=create_llm_client())
+        result = scanner.scan_code(
+            code=request.code,
+            filename=request.filename or "snippet.py",
+            language=request.language or "python",
+            use_llm=request.use_llm,
+            verify_findings=request.verify_findings,
+        )
+    except LLMTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except (LLMProviderError, LLMVerificationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return result.to_dict()
 
 

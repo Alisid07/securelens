@@ -8,10 +8,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from securelens.scanner import PYTHON_RULES, Scanner
+from securelens.scanner import PYTHON_RULES, Scanner, VerificationStatus
 
 
-DEFAULT_DATASET = Path(__file__).resolve().parent.parent / "benchmarks" / "cases.json"
+DEFAULT_DATASET = Path(__file__).resolve().parent / "data" / "benchmark_cases.json"
+FALSE_POSITIVE_CONFIDENCE_THRESHOLD = 0.8
 
 
 @dataclass(frozen=True)
@@ -103,12 +104,12 @@ def format_markdown(result: dict[str, Any]) -> str:
         "accuracy claim. Review the labels and expand the corpus before using the "
         "metrics to compare releases.",
         "",
-        "| Mode | Precision | Recall | F1 | False-positive rate | Findings | Elapsed |",
-        "|------|-----------|--------|----|---------------------|----------|---------|",
+        "| Mode | Precision | Recall | F1 | False-positive rate | TP / FP / FN | Elapsed |",
+        "|------|-----------|--------|----|---------------------|--------------|---------|",
     ]
     for mode, title in (
         ("static_only", "Static only"),
-        ("static_plus_llm", "Static + LLM summary"),
+        ("ai_verified", f"AI verified ({result['verification_provider']})"),
     ):
         metrics = result["modes"][mode]
         lines.append(
@@ -137,12 +138,15 @@ def format_markdown(result: dict[str, Any]) -> str:
     lines.extend(
         [
             "",
-            "## LLM comparison caveat",
+            "## Verification decisions",
             "",
+            (
+                f"Supported: {comparison['status_counts']['Supported']}; "
+                f"Likely false positive: "
+                f"{comparison['status_counts']['Likely false positive']}; "
+                f"Uncertain: {comparison['status_counts']['Uncertain']}."
+            ),
             comparison["note"],
-            f"Summary responses: {comparison['summaries_returned']}/"
-            f"{dataset['case_count']}; cases with changed findings: "
-            f"{comparison['cases_with_changed_findings']}.",
         ]
     )
     return "\n".join(lines)
@@ -151,27 +155,30 @@ def format_markdown(result: dict[str, Any]) -> str:
 def run_benchmark(
     scanner: Scanner | None = None,
     dataset_path: Path = DEFAULT_DATASET,
+    provider_name: str | None = None,
 ) -> dict[str, Any]:
-    """Measure rule detection in static-only and summary-enabled scan modes.
+    """Compare static findings with verification decisions on labeled cases.
 
-    The current LLM contract only returns narrative summaries; it cannot add,
-    suppress, or reclassify findings. Consequently the two detection scorecards
-    are expected to match. The benchmark reports that limitation explicitly.
+    Findings marked "Likely false positive" are excluded from the AI-assisted
+    metric projection, while Supported and Uncertain findings remain counted.
+    Original static findings remain present in both ScanResult objects.
     """
     metadata, cases = load_dataset(dataset_path)
+    custom_scanner = scanner is not None
     scanner = scanner or Scanner()
+    provider_name = provider_name or (
+        "configured verifier" if custom_scanner else "offline mock"
+    )
     rule_ids = {rule.rule_id for rule in PYTHON_RULES}
-    totals = {
-        mode: {"tp": 0, "fp": 0, "fn": 0}
-        for mode in ("static_only", "static_plus_llm")
-    }
+    modes = ("static_only", "ai_verified")
+    totals = {mode: {"tp": 0, "fp": 0, "fn": 0} for mode in modes}
     per_rule = {
         mode: {rule_id: {"tp": 0, "fp": 0, "fn": 0} for rule_id in sorted(rule_ids)}
-        for mode in totals
+        for mode in modes
     }
     durations = {mode: 0.0 for mode in totals}
-    summaries_returned = 0
-    findings_changed = 0
+    status_counts = {status.value: 0 for status in VerificationStatus}
+    cases_with_false_positive_verification = 0
 
     for case in cases:
         static_start = time.perf_counter()
@@ -180,22 +187,44 @@ def run_benchmark(
         )
         durations["static_only"] += (time.perf_counter() - static_start) * 1000
 
-        llm_start = time.perf_counter()
-        llm_result = scanner.scan_code(
-            case.code, filename=f"{case.case_id}.py", use_llm=True
+        verifier_start = time.perf_counter()
+        verified_result = scanner.scan_code(
+            case.code, filename=f"{case.case_id}.py", verify_findings=True
         )
-        durations["static_plus_llm"] += (time.perf_counter() - llm_start) * 1000
-        if llm_result.llm_summary:
-            summaries_returned += 1
+        durations["ai_verified"] += (time.perf_counter() - verifier_start) * 1000
 
         static_predictions = {finding.rule_id for finding in static_result.vulnerabilities}
-        llm_predictions = {finding.rule_id for finding in llm_result.vulnerabilities}
-        if static_predictions != llm_predictions:
-            findings_changed += 1
+        static_by_id = {
+            finding.finding_id: finding for finding in verified_result.vulnerabilities
+        }
+        verification_by_id = {
+            verification.finding_id: verification
+            for verification in verified_result.verification_results
+        }
+        if static_by_id.keys() != verification_by_id.keys():
+            raise ValueError(
+                f"Verifier did not return exactly one result per finding in {case.case_id}."
+            )
+        ai_predictions = {
+            static_by_id[finding_id].rule_id
+            for finding_id, verification in verification_by_id.items()
+            if not (
+                verification.verification_status
+                == VerificationStatus.LIKELY_FALSE_POSITIVE
+                and verification.confidence >= FALSE_POSITIVE_CONFIDENCE_THRESHOLD
+            )
+        }
+        if any(
+            verification.verification_status == VerificationStatus.LIKELY_FALSE_POSITIVE
+            for verification in verification_by_id.values()
+        ):
+            cases_with_false_positive_verification += 1
+        for verification in verification_by_id.values():
+            status_counts[verification.verification_status.value] += 1
 
         for mode, predicted in (
             ("static_only", static_predictions),
-            ("static_plus_llm", llm_predictions),
+            ("ai_verified", ai_predictions),
         ):
             for rule_id in rule_ids:
                 expected = rule_id in case.expected_rules
@@ -227,6 +256,7 @@ def run_benchmark(
         }
 
     return {
+        "verification_provider": provider_name,
         "dataset": {
             **metadata,
             "case_count": len(cases),
@@ -237,13 +267,16 @@ def run_benchmark(
         },
         "modes": scorecards,
         "llm_comparison": {
-            "summaries_returned": summaries_returned,
-            "cases_with_changed_findings": findings_changed,
-            "finding_changes_supported": False,
+            "status_counts": status_counts,
+            "cases_with_false_positive_verification": cases_with_false_positive_verification,
+            "false_positive_confidence_threshold": FALSE_POSITIVE_CONFIDENCE_THRESHOLD,
             "note": (
-                "The LLM interface currently returns narrative summaries only; "
-                "it does not change scanner findings. The summary-enabled scorecard "
-                "therefore measures the same detector, not AI detection quality."
+                "AI-assisted metrics are a labeled evaluation projection: only "
+                "'Likely false positive' decisions with confidence at or above "
+                f"{FALSE_POSITIVE_CONFIDENCE_THRESHOLD:.0%} are excluded; Uncertain and "
+                "lower-confidence findings remain counted conservatively. Static "
+                "findings are never removed from scan results. Offline mock decisions "
+                "are uncertainty-only and do not measure model accuracy."
             ),
         },
     }

@@ -27,6 +27,16 @@ class LLMTimeoutError(SecureLensError):
         )
 
 
+class LLMProviderError(SecureLensError):
+    def __init__(self, provider: str) -> None:
+        self.provider = provider
+        super().__init__(f"LLM provider '{provider}' request failed.")
+
+
+class LLMVerificationError(SecureLensError):
+    """Raised when an LLM verification response is invalid or incomplete."""
+
+
 class RuleLoadError(SecureLensError):
     def __init__(self, path: str, reason: str) -> None:
         self.path = path

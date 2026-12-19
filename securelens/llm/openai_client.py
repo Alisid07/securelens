@@ -3,8 +3,13 @@ from __future__ import annotations
 
 import time
 
-from securelens.exceptions import LLMTimeoutError
-from securelens.scanner import Vulnerability
+from securelens.exceptions import LLMProviderError, LLMTimeoutError
+from securelens.scanner import VerificationResult, Vulnerability
+from securelens.llm.verification import (
+    VERIFICATION_SYSTEM_PROMPT,
+    build_verification_message,
+    parse_verification_response,
+)
 
 _SYSTEM_PROMPT = """\
 You are an expert application security engineer reviewing source code.
@@ -80,10 +85,47 @@ class OpenAIClient:
 
             except openai.RateLimitError:
                 if attempt == self._max_retries - 1:
-                    raise
+                    raise LLMProviderError("openai") from None
                 time.sleep(2 ** (attempt + 1))
 
             except openai.APIError:
-                raise  # non-retriable
+                raise LLMProviderError("openai") from None
+
+        raise RuntimeError("Unreachable")  # pragma: no cover
+
+    def verify_findings(
+        self, code: str, static_findings: list[Vulnerability]
+    ) -> list[VerificationResult]:
+        """Verify each finding using bounded code context and a strict JSON response."""
+        import openai
+
+        message = build_verification_message(code, static_findings)
+        for attempt in range(self._max_retries):
+            try:
+                response = self._client.chat.completions.create(
+                    model=self._model,
+                    messages=[
+                        {"role": "system", "content": VERIFICATION_SYSTEM_PROMPT},
+                        {"role": "user", "content": message},
+                    ],
+                    max_tokens=1200,
+                    temperature=0,
+                    response_format={"type": "json_object"},
+                )
+                content = response.choices[0].message.content
+                return parse_verification_response(content or "", static_findings)
+
+            except openai.APITimeoutError as exc:
+                if attempt == self._max_retries - 1:
+                    raise LLMTimeoutError("openai", self._timeout) from exc
+                time.sleep(2**attempt)
+
+            except openai.RateLimitError:
+                if attempt == self._max_retries - 1:
+                    raise LLMProviderError("openai") from None
+                time.sleep(2 ** (attempt + 1))
+
+            except openai.APIError:
+                raise LLMProviderError("openai") from None
 
         raise RuntimeError("Unreachable")  # pragma: no cover

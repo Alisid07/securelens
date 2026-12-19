@@ -41,9 +41,12 @@ credit you in the release notes if you wish.
 
 ### No network access by default
 
-SecureLens' core engine (static analysis) is entirely offline. No code, file
-paths, or findings are transmitted anywhere unless you explicitly enable an LLM
-backend with `SECURELENS_LLM_PROVIDER=anthropic` or `openai`.
+SecureLens' deterministic scanner is entirely offline. Selecting a provider with
+`SECURELENS_LLM_PROVIDER` does not itself transmit source code. Source and nearby
+context are sent to the selected provider only when a caller explicitly requests
+an LLM operation, such as CLI `--verify-findings` or API `verify_findings: true`.
+Programmatic callers also explicitly opt in by passing an external client and
+setting `verify_findings=True` (or `use_llm=True` for a narrative review).
 
 ### LLM data handling
 
@@ -54,8 +57,10 @@ data-handling policy before scanning confidential code:
 - Anthropic: https://www.anthropic.com/legal/privacy
 - OpenAI:    https://openai.com/policies/privacy-policy
 
-Use `--no-llm` (or `SECURELENS_LLM_PROVIDER=mock`) to disable this for
-sensitive code bases.
+Keep verification disabled for sensitive repositories unless your organization's
+data-handling requirements permit the configured provider. The default provider
+is the offline mock, which returns `Uncertain` and does not claim semantic
+verification.
 
 ### API key storage
 

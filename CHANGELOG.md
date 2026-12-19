@@ -9,11 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- Opt-in structured verification for static findings with evidence, confidence,
+  remediation, and Supported / Likely false positive / Uncertain statuses.
+- Offline uncertainty-only verifier and labeled static-versus-verification
+  benchmark metrics.
 - `securelens/config.py` — `Settings` dataclass backed by environment variables;
   `get_settings()` / `reset_settings()` helpers.
 - `securelens/exceptions.py` — typed exception hierarchy:
   `SecureLensError`, `FileTooLargeError`, `UnsupportedLanguageError`,
-  `LLMTimeoutError`, `RuleLoadError`.
+  `LLMTimeoutError`, `LLMProviderError`, `LLMVerificationError`, `RuleLoadError`.
 - `securelens/rules/loader.py` — `load_rules()` loads `Rule` objects from YAML
   files; raises `RuleLoadError` with a descriptive message on failure.
 - `securelens/rules/python_rules.yaml` — YAML definitions for all 12 Python rules

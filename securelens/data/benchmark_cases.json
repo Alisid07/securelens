@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "description": "Small synthetic smoke benchmark for SecureLens built-in Python rules. Not a representative accuracy claim.",
+  "provenance": "Synthetic examples authored for SecureLens; no external corpus is included.",
   "license": "MIT",
   "cases": [
     {

@@ -9,6 +9,7 @@ Supports three output formats:
 
 from __future__ import annotations
 
+import html
 import json
 from datetime import datetime, timezone
 from pathlib import Path
@@ -18,6 +19,10 @@ from .scanner import ScanResult, Severity
 
 
 ReportFormat = Literal["json", "markdown", "sarif", "html"]
+
+
+def _markdown_safe(text: str) -> str:
+    return html.escape(text.replace("\n", " "), quote=False)
 
 
 # ─────────────────────────────────────────────
@@ -108,6 +113,10 @@ def generate_markdown(results: list[ScanResult]) -> str:
             continue
 
         lines += ["### Findings", ""]
+        verification_by_id = {
+            verification.finding_id: verification
+            for verification in result.verification_results
+        }
 
         for vuln in result.vulnerabilities:
             badge = _SEVERITY_BADGE[vuln.severity]
@@ -122,6 +131,23 @@ def generate_markdown(results: list[ScanResult]) -> str:
                 "```",
                 "",
             ]
+            verification = verification_by_id.get(vuln.finding_id)
+            if verification:
+                lines += [
+                    "##### AI Verification",
+                    f"- **Status**: {verification.verification_status.value}",
+                    f"- **Confidence**: {verification.confidence:.0%}",
+                    f"- **Explanation**: {_markdown_safe(verification.explanation)}",
+                    (
+                        "- **Evidence**: "
+                        + "; ".join(_markdown_safe(item) for item in verification.evidence)
+                    ),
+                    (
+                        "- **Recommended remediation**: "
+                        f"{_markdown_safe(verification.recommended_remediation)}"
+                    ),
+                    "",
+                ]
 
     return "\n".join(lines)
 
@@ -135,6 +161,10 @@ def generate_sarif(results: list[ScanResult]) -> str:
     run_results: list[dict] = []
 
     for result in results:
+        verification_by_id = {
+            verification.finding_id: verification
+            for verification in result.verification_results
+        }
         for vuln in result.vulnerabilities:
             if vuln.rule_id not in rules_seen:
                 rules_seen[vuln.rule_id] = {
@@ -150,7 +180,7 @@ def generate_sarif(results: list[ScanResult]) -> str:
                     },
                 }
 
-            run_results.append({
+            sarif_result = {
                 "ruleId": vuln.rule_id,
                 "level": _SARIF_LEVEL[vuln.severity],
                 "message": {"text": f"{vuln.description} — {vuln.suggestion}"},
@@ -163,7 +193,22 @@ def generate_sarif(results: list[ScanResult]) -> str:
                         },
                     }
                 }],
-            })
+            }
+            verification = verification_by_id.get(vuln.finding_id)
+            if verification:
+                sarif_result["properties"] = {
+                    "securelens/findingId": verification.finding_id,
+                    "securelens/verificationStatus": (
+                        verification.verification_status.value
+                    ),
+                    "securelens/confidence": verification.confidence,
+                    "securelens/evidence": verification.evidence,
+                    "securelens/explanation": verification.explanation,
+                    "securelens/recommendedRemediation": (
+                        verification.recommended_remediation
+                    ),
+                }
+            run_results.append(sarif_result)
 
     sarif = {
         "$schema": "https://json.schemastore.org/sarif-2.1.0.json",

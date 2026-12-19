@@ -56,6 +56,9 @@ Issues = "https://github.com/Alisid07/securelens/issues"
 [tool.setuptools.packages.find]
 include = ["securelens*"]
 
+[tool.setuptools.package-data]
+securelens = ["data/benchmark_cases.json"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-v"

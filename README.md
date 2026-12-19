@@ -95,8 +95,8 @@ SecureLens — Scan Complete
 │     ┌───────┴────────┐                           │
 │     ▼                ▼                           │
 │  Static Rules    LLM Client                      │
-│  (10 regex +     (MockLLMClient / OpenAI /       │
-│   AST patterns)   Anthropic — swappable)         │
+│  (10 regex       (MockLLMClient / OpenAI /       │
+│   rules)          Anthropic — swappable)         │
 │                                                  │
 │         ┌────────────────┐                       │
 │         │   Reporter     │                       │
@@ -109,8 +109,10 @@ SecureLens — Scan Complete
 
 ## Plugging in a Real LLM
 
-The `LLMClient` protocol is a single method: `review(code, findings) -> str`.
-Swap the backend without changing any other code:
+The `LLMClient` protocol supports narrative review, while provider clients also
+implement structured finding verification. Source is not sent to an external
+provider unless you explicitly request an LLM operation. Select a provider and
+invoke verification explicitly:
 
 ```python
 # openai_client.py
@@ -140,12 +142,30 @@ class OpenAIClient:
         )
         return response.choices[0].message.content
 
-# Usage
+# Explicit opt-in; source code and nearby context are sent to the configured provider.
 from securelens.scanner import Scanner
+from securelens.llm import create_llm_client
 
-scanner = Scanner(llm_client=OpenAIClient())
-result = scanner.scan_file(Path("app.py"))
+scanner = Scanner(llm_client=create_llm_client())
+result = scanner.scan_file(Path("app.py"), verify_findings=True)
 ```
+
+Verification returns one structured result per static finding with a stable
+finding ID, category, severity, confidence, evidence, status, explanation, and
+remediation. Statuses are `Supported`, `Likely false positive`, and `Uncertain`.
+Static findings remain present in scan results regardless of verification status;
+verification is advisory and never changes the static risk score or CI gate.
+
+CLI verification is opt-in:
+
+```bash
+SECURELENS_LLM_PROVIDER=openai securelens scan ./src --verify-findings
+```
+
+By default the scanner runs deterministically offline and does not transmit
+source code. `SECURELENS_LLM_PROVIDER` only chooses a backend; `--verify-findings`
+is the explicit opt-in for source transmission. The mock provider returns
+`Uncertain` rather than pretending to perform semantic analysis.
 
 ---
 
@@ -162,7 +182,7 @@ curl -X POST http://localhost:8000/scan \
   -d '{
     "code": "password = \"secret123\"\neval(user_input)",
     "filename": "app.py",
-    "use_llm": true
+    "verify_findings": true
   }'
 ```
 
@@ -183,9 +203,25 @@ Response:
       ...
     }
   ],
-  "llm_summary": "..."
+  "llm_summary": "",
+  "verification_results": [
+    {
+      "finding_id": "computed-finding-id",
+      "vulnerability_category": "eval() Usage",
+      "severity": "HIGH",
+      "confidence": 0.8,
+      "evidence": ["eval is called with user_input"],
+      "verification_status": "Supported",
+      "explanation": "The expression reaches eval without validation.",
+      "recommended_remediation": "Replace eval with a safe parser."
+    }
+  ]
 }
 ```
+
+`verify_findings` defaults to `false`. Setting it to `true` is explicit consent
+for this request to use the provider configured by `SECURELENS_LLM_PROVIDER`.
+The verifier receives the finding and a bounded five-line context on either side.
 
 ---
 
@@ -216,18 +252,27 @@ python -m securelens benchmark
 python -m securelens benchmark --format json --output benchmark-results.json
 ```
 
-The versioned dataset in `benchmarks/cases.json` labels vulnerable and safe
+The versioned dataset in `securelens/data/benchmark_cases.json` labels vulnerable and safe
 snippets. The report includes precision, recall, F1, false-positive rate,
 per-rule counts, and elapsed scan time. CI runs the same benchmark as a
 regression smoke check. These examples are intentionally small and synthetic;
 their scores are not representative of real-world detection accuracy and should
 not be presented as such.
 
-The report includes a static-only versus summary-enabled comparison. At present,
-the LLM interface returns narrative summaries but cannot add, suppress, or
-reclassify findings, so the detection metrics are expected to match. The
-summary-enabled run uses SecureLens' deterministic offline mock by default;
-this is not a measurement of a real model's security detection quality.
+The report compares static-only detections with an AI-assisted verification
+projection. Only `Likely false positive` decisions with at least 80% model
+confidence are excluded from the projection; `Uncertain` and lower-confidence
+findings remain counted. Original static findings are never removed from the
+scan result. The default offline mock reports `Uncertain` for every finding, so
+equal default metrics are expected and do not measure real model performance.
+Use `--verify-findings` to explicitly send these synthetic snippets to the
+configured provider; record the provider/model when comparing results.
+
+The corpus is synthetic, maintained by SecureLens, and licensed under the
+project's MIT license; it does not contain a third-party benchmark dataset.
+Ground-truth labels are rule IDs expected in each snippet, so the benchmark
+measures this static ruleset's behavior on those cases rather than general
+vulnerability detection quality.
 
 ---
 

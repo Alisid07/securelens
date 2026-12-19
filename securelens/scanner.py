@@ -9,12 +9,16 @@ compatible provider via the LLMClient protocol.
 from __future__ import annotations
 
 import ast
+import hashlib
+import math
 import re
 import textwrap
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+from securelens.exceptions import LLMVerificationError
 
 
 # ─────────────────────────────────────────────
@@ -50,8 +54,14 @@ class Vulnerability:
     suggestion:  str
     cwe:         str = ""
 
+    @property
+    def finding_id(self) -> str:
+        identity = f"{self.file}\0{self.rule_id}\0{self.line}".encode("utf-8")
+        return hashlib.sha256(identity).hexdigest()[:16]
+
     def to_dict(self) -> dict:
         return {
+            "finding_id":  self.finding_id,
             "rule_id":     self.rule_id,
             "title":       self.title,
             "description": self.description,
@@ -64,6 +74,69 @@ class Vulnerability:
         }
 
 
+class VerificationStatus(str, Enum):
+    SUPPORTED = "Supported"
+    LIKELY_FALSE_POSITIVE = "Likely false positive"
+    UNCERTAIN = "Uncertain"
+
+
+@dataclass
+class VerificationResult:
+    finding_id: str
+    vulnerability_category: str
+    severity: Severity
+    confidence: float
+    evidence: list[str]
+    verification_status: VerificationStatus
+    explanation: str
+    recommended_remediation: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.finding_id, str)
+            or not self.finding_id
+            or not isinstance(self.vulnerability_category, str)
+            or not self.vulnerability_category
+        ):
+            raise ValueError("Verification results require a finding ID and category.")
+        if (
+            isinstance(self.confidence, bool)
+            or not isinstance(self.confidence, (int, float))
+            or not 0 <= self.confidence <= 1
+            or not math.isfinite(self.confidence)
+        ):
+            raise ValueError("Verification confidence must be a finite value from 0 to 1.")
+        if not isinstance(self.verification_status, VerificationStatus):
+            raise ValueError("Verification status must be a supported VerificationStatus.")
+        if not isinstance(self.severity, Severity):
+            raise ValueError("Verification severity must be a Severity.")
+        if (
+            not isinstance(self.evidence, list)
+            or not self.evidence
+            or any(not isinstance(item, str) or not item.strip() for item in self.evidence)
+        ):
+            raise ValueError("Verification evidence must be a non-empty list of text.")
+        if (
+            not isinstance(self.explanation, str)
+            or not self.explanation.strip()
+            or not isinstance(self.recommended_remediation, str)
+            or not self.recommended_remediation.strip()
+        ):
+            raise ValueError("Verification explanation and remediation must be non-empty.")
+
+    def to_dict(self) -> dict:
+        return {
+            "finding_id": self.finding_id,
+            "vulnerability_category": self.vulnerability_category,
+            "severity": self.severity.value,
+            "confidence": self.confidence,
+            "evidence": self.evidence,
+            "verification_status": self.verification_status.value,
+            "explanation": self.explanation,
+            "recommended_remediation": self.recommended_remediation,
+        }
+
+
 @dataclass
 class ScanResult:
     file:            str
@@ -71,6 +144,7 @@ class ScanResult:
     vulnerabilities: list[Vulnerability] = field(default_factory=list)
     llm_summary:     str = ""
     scan_time_ms:    float = 0.0
+    verification_results: list[VerificationResult] = field(default_factory=list)
 
     @property
     def risk_score(self) -> int:
@@ -92,6 +166,7 @@ class ScanResult:
             "vulnerabilities": [v.to_dict() for v in self.vulnerabilities],
             "llm_summary":     self.llm_summary,
             "scan_time_ms":    self.scan_time_ms,
+            "verification_results": [v.to_dict() for v in self.verification_results],
         }
 
 
@@ -105,6 +180,17 @@ class LLMClient(Protocol):
 
     def review(self, code: str, static_findings: list[Vulnerability]) -> str:
         """Return a natural-language security analysis of the code."""
+        ...
+
+
+@runtime_checkable
+class FindingVerifier(Protocol):
+    """Optional structured reviewer for findings already produced by the scanner."""
+
+    def verify_findings(
+        self, code: str, static_findings: list[Vulnerability]
+    ) -> list[VerificationResult]:
+        """Return exactly one evidence-backed verification per static finding."""
         ...
 
 
@@ -146,6 +232,28 @@ class MockLLMClient:
         template = rng.choice(self._TEMPLATES)
         return template.format(n=n, top_issue=top_issue)
 
+    def verify_findings(
+        self, code: str, static_findings: list[Vulnerability]
+    ) -> list[VerificationResult]:
+        return [
+            VerificationResult(
+                finding_id=finding.finding_id,
+                vulnerability_category=finding.title,
+                severity=finding.severity,
+                confidence=0.5,
+                evidence=[
+                    f"Static rule {finding.rule_id} matched line {finding.line}; "
+                    "the offline mock does not semantically confirm or reject it."
+                ],
+                verification_status=VerificationStatus.UNCERTAIN,
+                explanation=(
+                    "Offline mock verification is intentionally uncertain and does "
+                    "not claim model-level security analysis."
+                ),
+                recommended_remediation=finding.suggestion,
+            )
+            for finding in static_findings
+        ]
 
 # ─────────────────────────────────────────────
 # Static rule engine
@@ -271,7 +379,7 @@ class Scanner:
     """
 
     def __init__(self, llm_client: LLMClient | None = None):
-        self._llm = llm_client or MockLLMClient()
+        self._llm = llm_client if llm_client is not None else MockLLMClient()
 
     def scan_code(
         self,
@@ -279,6 +387,7 @@ class Scanner:
         filename: str = "<stdin>",
         language: str = "python",
         use_llm: bool = True,
+        verify_findings: bool = False,
     ) -> ScanResult:
         import time
 
@@ -312,6 +421,40 @@ class Scanner:
         if use_llm:
             llm_summary = self._llm.review(code, findings)
 
+        verifications: list[VerificationResult] = []
+        if verify_findings and findings:
+            verifier = getattr(self._llm, "verify_findings", None)
+            if verifier is None:
+                raise TypeError(
+                    "The configured LLM client does not support structured finding "
+                    "verification."
+                )
+            verifications = verifier(code, findings)
+            if not isinstance(verifications, list):
+                raise LLMVerificationError(
+                    "LLM verifier must return a list of structured verification results."
+                )
+            if any(not isinstance(result, VerificationResult) for result in verifications):
+                raise LLMVerificationError(
+                    "LLM verifier returned an invalid structured result."
+                )
+            expected_ids = {finding.finding_id for finding in findings}
+            actual_ids = [result.finding_id for result in verifications]
+            if len(actual_ids) != len(set(actual_ids)) or set(actual_ids) != expected_ids:
+                raise LLMVerificationError(
+                    "LLM verifier must return exactly one result for every static finding."
+                )
+            finding_by_id = {finding.finding_id: finding for finding in findings}
+            for result in verifications:
+                finding = finding_by_id[result.finding_id]
+                if (
+                    result.vulnerability_category != finding.title
+                    or result.severity != finding.severity
+                ):
+                    raise LLMVerificationError(
+                        f"LLM verifier changed immutable metadata for {result.finding_id}."
+                    )
+
         elapsed_ms = (time.perf_counter() - t0) * 1000
 
         return ScanResult(
@@ -320,20 +463,37 @@ class Scanner:
             vulnerabilities=findings,
             llm_summary=llm_summary,
             scan_time_ms=round(elapsed_ms, 2),
+            verification_results=verifications,
         )
 
-    def scan_file(self, path: Path, use_llm: bool = True) -> ScanResult:
+    def scan_file(
+        self, path: Path, use_llm: bool = True, verify_findings: bool = False
+    ) -> ScanResult:
         code = path.read_text(encoding="utf-8", errors="replace")
         lang = _detect_language(path)
-        return self.scan_code(code, filename=str(path), language=lang, use_llm=use_llm)
+        return self.scan_code(
+            code,
+            filename=str(path),
+            language=lang,
+            use_llm=use_llm,
+            verify_findings=verify_findings,
+        )
 
     def scan_directory(
-        self, directory: Path, use_llm: bool = True, extensions: tuple[str, ...] = (".py",)
+        self,
+        directory: Path,
+        use_llm: bool = True,
+        extensions: tuple[str, ...] = (".py",),
+        verify_findings: bool = False,
     ) -> list[ScanResult]:
         results = []
         for path in sorted(directory.rglob("*")):
             if path.is_file() and path.suffix in extensions:
-                results.append(self.scan_file(path, use_llm=use_llm))
+                results.append(
+                    self.scan_file(
+                        path, use_llm=use_llm, verify_findings=verify_findings
+                    )
+                )
         return results
 
 

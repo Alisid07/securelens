@@ -138,6 +138,9 @@ self.findings.append((
 
 1. Create `securelens/llm/<provider>_client.py` with a class that satisfies the
    `LLMClient` protocol (implements `review(code, static_findings) -> str`).
+   For structured verification, also implement `verify_findings(...)` and use
+   `securelens.llm.verification.parse_verification_response()` so every static
+   finding receives a validated result.
 2. Add a branch to `create_llm_client()` in `securelens/llm/__init__.py`.
 3. Add the provider SDK as an optional extra in `pyproject.toml`.
 4. Document the new `SECURELENS_LLM_PROVIDER` value in `.env.example`.

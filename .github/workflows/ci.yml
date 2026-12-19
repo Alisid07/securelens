@@ -31,6 +31,11 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: pytest tests/ -v --tb=short
 
+      - name: Run labeled rule benchmark
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m securelens benchmark --format markdown
+
       - name: Security self-scan
         env:
           PYTHONPATH: ${{ github.workspace }}

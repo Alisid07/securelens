@@ -18,6 +18,7 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -115,7 +116,45 @@ def main(argv: list[str] | None = None) -> int:
     # ── rules subcommand ─────────────────────────────────────
     sub.add_parser("rules", help="List all built-in rules")
 
+    # ── benchmark subcommand ─────────────────────────────────
+    benchmark_cmd = sub.add_parser(
+        "benchmark", help="Measure built-in rule precision and recall on labeled samples"
+    )
+    benchmark_cmd.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="Path to a version 1 benchmark JSON dataset",
+    )
+    benchmark_cmd.add_argument(
+        "--format", choices=["json", "markdown"], default="markdown",
+        help="Benchmark report format (default: markdown)",
+    )
+    benchmark_cmd.add_argument(
+        "--output", type=Path, default=None, help="Write the report to this file",
+    )
+
     args = parser.parse_args(argv)
+
+    if args.command == "benchmark":
+        from .benchmark import DEFAULT_DATASET, run_benchmark
+
+        try:
+            result = run_benchmark(dataset_path=args.dataset or DEFAULT_DATASET)
+        except ValueError as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 2
+        if args.format == "json":
+            output = json.dumps(result, indent=2)
+        else:
+            from .benchmark import format_markdown
+
+            output = format_markdown(result)
+        if args.output:
+            args.output.write_text(output + "\n", encoding="utf-8")
+        else:
+            print(output)
+        return 0
 
     # ── rules listing ────────────────────────────────────────
     if args.command == "rules":

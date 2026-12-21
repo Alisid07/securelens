@@ -80,15 +80,15 @@ def test_likely_false_positive_is_advisory_and_static_finding_remains_reported()
                     vulnerability_category=finding.title,
                     severity=finding.severity,
                     confidence=0.95,
-                    evidence=["The matching text is in a comment."],
+                    evidence=["eval is a method on a model object, not the builtin."],
                     verification_status=VerificationStatus.LIKELY_FALSE_POSITIVE,
-                    explanation="The expression is commented out.",
+                    explanation="model.eval() switches a model to inference mode.",
                     recommended_remediation="No code fix is required.",
                 )
             ]
 
     result = Scanner(llm_client=FalsePositiveMock()).scan_code(
-        "# eval(user_input)", verify_findings=True
+        "model.eval()", verify_findings=True
     )
     markdown = generate_markdown([result])
     sarif = json.loads(generate_sarif([result]))

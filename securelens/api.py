@@ -25,14 +25,20 @@ except ImportError:
         "  pip install securelens[web]"
     )
 
-from .exceptions import LLMProviderError, LLMTimeoutError, LLMVerificationError
+from . import __version__
+from .exceptions import (
+    FileTooLargeError,
+    LLMProviderError,
+    LLMTimeoutError,
+    LLMVerificationError,
+)
 from .scanner import Scanner, PYTHON_RULES
 
 
 app = FastAPI(
     title="SecureLens API",
     description="AI-powered code vulnerability reviewer",
-    version="0.1.0",
+    version=__version__,
 )
 
 app.add_middleware(
@@ -71,7 +77,7 @@ class HealthResponse(BaseModel):
 def health():
     return HealthResponse(
         status="ok",
-        version="0.1.0",
+        version=__version__,
         timestamp=time.time(),
     )
 
@@ -94,6 +100,8 @@ def scan(request: ScanRequest):
             use_llm=request.use_llm,
             verify_findings=request.verify_findings,
         )
+    except FileTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
     except LLMTimeoutError as exc:
         raise HTTPException(status_code=504, detail=str(exc)) from exc
     except (LLMProviderError, LLMVerificationError) as exc:

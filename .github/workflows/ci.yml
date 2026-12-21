@@ -36,6 +36,15 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
         run: python -m securelens benchmark --format markdown
 
+      - name: Compare with Bandit on the same cases
+        if: matrix.python-version == '3.12'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          pip install bandit
+          python benchmarks/compare_bandit.py >> "$GITHUB_STEP_SUMMARY"
+          python benchmarks/compare_bandit.py
+
       - name: Security self-scan
         env:
           PYTHONPATH: ${{ github.workspace }}
@@ -53,4 +62,4 @@ jobs:
       - name: Install ruff
         run: pip install ruff
       - name: Ruff lint
-        run: ruff check securelens/ --ignore E501,F401,F811,UP007,UP035,UP006,E741,B006,S603,S605,S607,S324,S301,S102,S307 --select E,F,W
+        run: ruff check securelens/ benchmarks/ --ignore E501,F401,F811,UP007,UP035,UP006,E741,B006,S603,S605,S607,S324,S301,S102,S307 --select E,F,W

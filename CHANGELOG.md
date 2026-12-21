@@ -8,7 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-22
+
 ### Added
+- Offline labeled benchmark (`securelens benchmark`): precision, recall, F1 and
+  false-positive rate overall and per rule, on 22 synthetic cases.
+- `benchmarks/compare_bandit.py`: scores Bandit on the same cases and mapping,
+  for a like-for-like comparison.
+- `SECURELENS_MAX_FILE_SIZE` is now enforced: oversized files and API snippets
+  are rejected (CLI exit code 2, HTTP 413), and oversized files in a directory
+  scan are skipped with a warning instead of being read.
 - Opt-in structured verification for static findings with evidence, confidence,
   remediation, and Supported / Likely false positive / Uncertain statuses.
 - Offline uncertainty-only verifier and labeled static-versus-verification
@@ -16,35 +25,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `securelens/config.py` — `Settings` dataclass backed by environment variables;
   `get_settings()` / `reset_settings()` helpers.
 - `securelens/exceptions.py` — typed exception hierarchy:
-  `SecureLensError`, `FileTooLargeError`, `UnsupportedLanguageError`,
-  `LLMTimeoutError`, `LLMProviderError`, `LLMVerificationError`, `RuleLoadError`.
-- `securelens/rules/loader.py` — `load_rules()` loads `Rule` objects from YAML
-  files; raises `RuleLoadError` with a descriptive message on failure.
-- `securelens/rules/python_rules.yaml` — YAML definitions for all 12 Python rules
-  (PY001–PY010 existing + PY011 path traversal + PY012 SSRF).
+  `SecureLensError`, `FileTooLargeError`, `LLMTimeoutError`,
+  `LLMProviderError`, `LLMVerificationError`.
 - `securelens/llm/` package — pluggable LLM backend architecture:
   - `base.py` — `LLMClient` Protocol.
   - `mock_client.py` — deterministic offline stub (no API key required).
   - `anthropic_client.py` — Anthropic Claude backend with exponential-backoff retry.
   - `openai_client.py` — OpenAI ChatCompletion backend with exponential-backoff retry.
   - `__init__.py` — `create_llm_client()` factory that reads `SECURELENS_LLM_PROVIDER`.
-- `securelens/languages/python/scanner.py` — `PythonASTScanner` with two-pass
-  scanning: regex (pass 1) + AST walk (pass 2) for `subprocess shell=True` (PY101),
-  `assert` for security (PY102), mutable defaults (PY103).
-- `securelens/languages/javascript/scanner.py` — `JavaScriptScanner` with 12
-  regex-based rules (JS001–JS012) covering XSS, SSRF, prototype pollution, etc.
 - `reporter.generate_html()` — standalone HTML report with embedded CSS,
   summary cards, per-file findings, colour-coded severity badges, and AI review.
-- `.env` — template for all supported environment variables.
+- `.env.example` — template for all supported environment variables.
 - `.github/dependabot.yml` — automated dependency updates for pip and GitHub Actions.
 
 ### Changed
+- Rules now run on a view of the code with comments blanked and plain string
+  contents masked (`_code_view`), so text that only mentions a risky call is no
+  longer reported. Line numbers are unchanged. On the self-scan, findings went
+  from 10 to 1.
+- PY002 (SQL injection) now flags queries built with `%`, `+`, f-strings or
+  `.format()` inside `execute()`/`executemany()`, and no longer flags `%s`
+  placeholders in parameterised queries. String concatenation was previously
+  missed.
 - `reporter.ReportFormat` now includes `"html"` and `write_report()` dispatches
   to `generate_html()` for that format.
+- Reports, SARIF output and `/health` use the package version instead of a
+  hard-coded `0.1.0`.
+
+### Removed
+- Unused modules that were never called by the CLI, API or tests: a YAML rule
+  loader, an AST/JavaScript scanner prototype, empty `storage`/`web` packages
+  and a duplicate `frontend/frontend/index.html`. AST and JavaScript support
+  remain on the roadmap.
+- The `SECURELENS_RULES_DIR` setting, which nothing read.
 
 ---
 
-## [0.1.0] — 2024-07-01
+## [0.1.0] — 2026-03-31
 
 ### Added
 - Initial release with 10 Python static-analysis rules (PY001–PY010).
@@ -54,5 +71,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `--fail-on` CI gate flag.
 - GitHub Actions workflow for matrix testing on Python 3.10–3.12.
 
-[Unreleased]: https://github.com/Alisid07/securelens/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/Alisid07/securelens/releases/tag/v0.1.0
+[Unreleased]: https://github.com/Alisid07/securelens/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Alisid07/securelens/releases/tag/v0.2.0
+[0.1.0]: https://github.com/Alisid07/securelens/commit/8af85e2

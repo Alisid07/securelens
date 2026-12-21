@@ -274,6 +274,54 @@ Ground-truth labels are rule IDs expected in each snippet, so the benchmark
 measures this static ruleset's behavior on those cases rather than general
 vulnerability detection quality.
 
+### Compared with Bandit
+
+`benchmarks/compare_bandit.py` runs [Bandit](https://github.com/PyCQA/bandit),
+the standard open-source Python security linter, on the same cases with the same
+per-rule scoring. Bandit findings are translated to SecureLens rule IDs by an
+explicit mapping in the script (for example `B307 → PY005`). Bandit is run on the
+snippets as they are and again with the imports a real file would have, because
+some Bandit checks only fire when the module is imported.
+
+```bash
+pip install bandit
+python benchmarks/compare_bandit.py          # Markdown table
+python benchmarks/compare_bandit.py --json   # machine-readable
+```
+
+Result with Bandit 1.9.4 (22 cases, 220 rule labels):
+
+| Tool | Precision | Recall | False alarms | Misses |
+|---|---|---|---|---|
+| SecureLens 0.2.0 | 100% | 100% | 0 | 0 |
+| SecureLens 0.1.x (before comment/string masking) | 71.4% | 100% | 4 | 0 |
+| Bandit, snippets as-is | 100% | 90% | 0 | 1 (Flask debug needs the import) |
+| Bandit, with imports | 100% | 100% | 0 | 0 |
+
+What this does and does not show:
+
+- The first comparison exposed that all four SecureLens false alarms were text
+  inside comments or strings, which Bandit (being AST-based) never reports. That
+  led to the change in 0.2.0: rules now run on a view of the code with comments
+  blanked and plain string contents masked, and the SQL rule now flags queries
+  *built* with `%`, `+`, f-strings or `.format()` instead of any `%s` placeholder.
+- The fix was written after seeing these cases, so this corpus no longer tests it
+  independently. `tests/test_code_view.py` checks it on different examples, and on
+  SecureLens's own source the self-scan went from 10 findings (9 of them rule
+  descriptions) to 1 real one.
+- Matching Bandit here means matching it on these 10 patterns only. Bandit has
+  far more checks and real AST analysis; a larger, independently labelled corpus
+  is tracked in [#11](https://github.com/Alisid07/securelens/issues/11).
+
+### Known limitations
+
+- Rules are regular expressions applied line by line, so a query built in a
+  variable and executed later (`q = "..." % x` then `cursor.execute(q)`) and an
+  `except Exception:` followed by `pass` on the next line are not detected.
+- A method that shares a risky name is still reported, for example PyTorch's
+  `model.eval()` for PY005. The opt-in verification layer is meant to label such
+  findings, and the benchmark measures whether it does.
+
 ---
 
 ## Built-in Rules
@@ -300,13 +348,18 @@ securelens/
 ├── securelens/                 # Core Python package
 │   ├── __init__.py             # Package metadata
 │   ├── scanner.py              # Static rules + Scanner engine + LLMClient protocol
-│   ├── reporter.py             # JSON / Markdown / SARIF report generation
+│   ├── reporter.py             # JSON / Markdown / SARIF / HTML report generation
+│   ├── benchmark.py            # Labeled benchmark: precision, recall, F1
+│   ├── config.py               # Settings from environment variables
 │   ├── cli.py                  # Command-line interface (python -m securelens)
 │   ├── api.py                  # FastAPI REST API service
-│   └── __main__.py             # Entrypoint for module execution
+│   ├── data/                   # Synthetic labeled benchmark cases
+│   └── llm/                    # Mock, OpenAI and Anthropic clients + verification
 │
-├── tests/
-│   └── test_scanner.py         # Pytest suite (25 tests)
+├── benchmarks/
+│   └── compare_bandit.py       # Same cases, scored for Bandit
+│
+├── tests/                      # Pytest suite (77 tests)
 │
 ├── examples/
 │   ├── example_vulnerable.py   # Insecure demo file for scanning
@@ -326,9 +379,13 @@ securelens/
 ## Running Tests
 
 ```bash
-pip install pytest
+pip install -e ".[dev,web]"
 pytest tests/ -v
 ```
+
+Files larger than `SECURELENS_MAX_FILE_SIZE` (default 1 MiB) are rejected:
+the CLI exits with code 2 for a single file, skips them with a warning in a
+directory scan, and the API returns HTTP 413.
 
 ---
 
@@ -346,11 +403,12 @@ http://127.0.0.1:8000/docs
 
 ## Roadmap
 
+- [ ] AST-based Python analysis (data flow from input to sink)
 - [ ] JavaScript / TypeScript rule engine
 - [ ] Dependency vulnerability scanning (CVE database lookup)
 - [ ] GitHub PR comment integration
 - [ ] VS Code extension
-- [ ] Support for Anthropic Claude as LLM backend
+- [x] Support for Anthropic Claude and OpenAI as LLM backends
 - [ ] Custom rule definition via YAML config
 
 ---

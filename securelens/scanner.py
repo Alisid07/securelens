@@ -8,17 +8,18 @@ compatible provider via the LLMClient protocol.
 
 from __future__ import annotations
 
-import ast
 import hashlib
+import io
 import math
 import re
-import textwrap
+import tokenize
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
 
-from securelens.exceptions import LLMVerificationError
+from securelens.config import get_settings
+from securelens.exceptions import FileTooLargeError, LLMVerificationError
 
 
 # ─────────────────────────────────────────────
@@ -285,11 +286,18 @@ PYTHON_RULES: list[Rule] = [
     Rule(
         rule_id="PY002",
         title="SQL Injection Risk",
+        # Matched against code whose plain string contents are masked (see
+        # _code_view), so a "%s" placeholder inside the query is not a finding;
+        # building the query with %, +, f-strings or .format() is.
         pattern=re.compile(
-            r'execute\s*\(\s*["\'].*%[s\d]|execute\s*\(\s*f["\']|execute\s*\(\s*.*\.format\('
+            r'execute(?:many)?\s*\(\s*(?:'
+            r'["\'][^"\']*["\']\s*[%+]'  # "..." % x   or   "..." + x
+            r'|[fF]["\']'  # f"...{x}..."
+            r'|["\'][^"\']*["\']\s*\.format\('  # "...".format(x)
+            r')'
         ),
         severity=Severity.HIGH,
-        description="String interpolation detected inside a SQL execute() call.",
+        description="The SQL passed to execute() is built with string formatting or concatenation.",
         suggestion="Use parameterised queries: cursor.execute('SELECT * FROM t WHERE id = %s', (user_id,))",
         cwe="CWE-89",
     ),
@@ -378,8 +386,16 @@ class Scanner:
     an LLM client for a deeper contextual review.
     """
 
-    def __init__(self, llm_client: LLMClient | None = None):
+    def __init__(
+        self, llm_client: LLMClient | None = None, max_file_size: int | None = None
+    ):
         self._llm = llm_client if llm_client is not None else MockLLMClient()
+        # Upper bound on bytes scanned per file or snippet (SECURELENS_MAX_FILE_SIZE).
+        self.max_file_size = (
+            max_file_size if max_file_size is not None else get_settings().max_file_size
+        )
+        # Files skipped by scan_directory() because they exceeded max_file_size.
+        self.skipped_files: list[tuple[str, int]] = []
 
     def scan_code(
         self,
@@ -391,15 +407,23 @@ class Scanner:
     ) -> ScanResult:
         import time
 
+        size = len(code.encode("utf-8"))
+        if size > self.max_file_size:
+            raise FileTooLargeError(filename, size, self.max_file_size)
+
         t0 = time.perf_counter()
 
         findings: list[Vulnerability] = []
         rules = PYTHON_RULES if language == "python" else []
         lines = code.splitlines()
+        # Rules run on a view of the code without comments or plain string
+        # contents, so text that only *mentions* a risky call is not reported.
+        code_lines = _code_view(code).splitlines() if rules else lines
 
         for i, line in enumerate(lines, start=1):
+            code_line = code_lines[i - 1] if i - 1 < len(code_lines) else line
             for rule in rules:
-                if rule.pattern.search(line):
+                if rule.pattern.search(code_line):
                     findings.append(
                         Vulnerability(
                             rule_id=rule.rule_id,
@@ -469,6 +493,9 @@ class Scanner:
     def scan_file(
         self, path: Path, use_llm: bool = True, verify_findings: bool = False
     ) -> ScanResult:
+        size = path.stat().st_size
+        if size > self.max_file_size:
+            raise FileTooLargeError(str(path), size, self.max_file_size)
         code = path.read_text(encoding="utf-8", errors="replace")
         lang = _detect_language(path)
         return self.scan_code(
@@ -487,14 +514,60 @@ class Scanner:
         verify_findings: bool = False,
     ) -> list[ScanResult]:
         results = []
+        self.skipped_files = []
         for path in sorted(directory.rglob("*")):
             if path.is_file() and path.suffix in extensions:
-                results.append(
-                    self.scan_file(
-                        path, use_llm=use_llm, verify_findings=verify_findings
+                try:
+                    results.append(
+                        self.scan_file(
+                            path, use_llm=use_llm, verify_findings=verify_findings
+                        )
                     )
-                )
+                except FileTooLargeError as exc:
+                    # Never drop a file silently: callers report skipped_files.
+                    self.skipped_files.append((exc.path, exc.size))
         return results
+
+
+def _code_view(code: str) -> str:
+    """Return `code` with comments blanked and plain string contents masked.
+
+    Line and column positions are preserved, so findings still point at the
+    original line. Quotes stay in place and string contents become "x", which
+    keeps patterns like `password = "..."` working while text inside strings,
+    docstrings and comments can no longer match a rule. f-strings are left
+    unchanged because their {placeholders} are code. If the snippet cannot be
+    tokenized (for example, incomplete code), the original text is returned.
+    """
+    lines = code.splitlines(keepends=True)
+    chars = [list(line) for line in lines]
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return code
+
+    def blank(start: tuple[int, int], end: tuple[int, int], fill: str) -> None:
+        (srow, scol), (erow, ecol) = start, end
+        for row in range(srow, erow + 1):
+            line = chars[row - 1]
+            first = scol if row == srow else 0
+            last = ecol if row == erow else len(line)
+            for col in range(first, last):
+                if line[col] not in "\r\n":
+                    line[col] = fill
+
+    for tok in tokens:
+        if tok.type == tokenize.COMMENT:
+            blank(tok.start, tok.end, " ")
+        elif tok.type == tokenize.STRING:
+            prefix_len = len(tok.string) - len(tok.string.lstrip("rRbBuUfF"))
+            if "f" in tok.string[:prefix_len].lower():
+                continue  # f-string on Python < 3.12: keep, placeholders are code
+            body = tok.string[prefix_len:]
+            quote = body[:3] if body[:3] in ('"""', "'''") else body[:1]
+            (srow, scol), (erow, ecol) = tok.start, tok.end
+            blank((srow, scol + prefix_len + len(quote)), (erow, ecol - len(quote)), "x")
+    return "".join("".join(line) for line in chars)
 
 
 def _detect_language(path: Path) -> str:

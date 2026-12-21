@@ -36,7 +36,7 @@ def test_benchmark_counts_known_false_positive_and_false_negative_cases(tmp_path
             {"id": "true-positive", "code": "result = eval(value)", "expected_rules": ["PY005"]},
             {
                 "id": "false-positive",
-                "code": "# eval(value)",
+                "code": "model.eval()",
                 "expected_rules": [],
             },
             {
@@ -68,12 +68,12 @@ def test_benchmark_scores_confident_false_positive_decisions_conservatively(
                     vulnerability_category=finding.title,
                     severity=finding.severity,
                     confidence=confidence,
-                    evidence=["The only match is in a comment."],
+                    evidence=["eval is called as a method on a model object."],
                     verification_status=VerificationStatus.LIKELY_FALSE_POSITIVE,
-                    explanation="The matched call is commented out.",
-                    recommended_remediation="No code change is needed for a comment.",
+                    explanation="model.eval() switches a model to inference mode; it is not the builtin.",
+                    recommended_remediation="No code change is needed.",
                 )
-                if code.lstrip().startswith("#")
+                if code.lstrip().startswith("model.")
                 else VerificationResult(
                     finding_id=finding.finding_id,
                     vulnerability_category=finding.title,
@@ -91,7 +91,7 @@ def test_benchmark_scores_confident_false_positive_decisions_conservatively(
         "schema_version": 1,
         "cases": [
             {"id": "real-eval", "code": "eval(value)", "expected_rules": ["PY005"]},
-            {"id": "comment-eval", "code": "# eval(value)", "expected_rules": []},
+            {"id": "torch-eval-mode", "code": "model.eval()", "expected_rules": []},
         ],
     }
     dataset_path = tmp_path / "cases.json"

@@ -24,7 +24,12 @@ from pathlib import Path
 
 from .scanner import Scanner, Severity, SEVERITY_SCORE
 from .reporter import write_report, generate_markdown, generate_json
-from .exceptions import LLMProviderError, LLMTimeoutError, LLMVerificationError
+from .exceptions import (
+    FileTooLargeError,
+    LLMProviderError,
+    LLMTimeoutError,
+    LLMVerificationError,
+)
 
 
 SEVERITY_ORDER = [s.value for s in Severity]
@@ -236,12 +241,20 @@ def main(argv: list[str] | None = None) -> int:
     except (
         ImportError,
         ValueError,
+        FileTooLargeError,
         LLMProviderError,
         LLMTimeoutError,
         LLMVerificationError,
     ) as exc:
         print(f"[error] {exc}", file=sys.stderr)
         return 2
+
+    for skipped_path, skipped_size in scanner.skipped_files:
+        print(
+            f"[warning] Skipped {skipped_path} ({skipped_size:,} bytes): larger than "
+            f"SECURELENS_MAX_FILE_SIZE ({scanner.max_file_size:,} bytes).",
+            file=sys.stderr,
+        )
 
     if not results:
         print("[SecureLens] No scannable files found.")

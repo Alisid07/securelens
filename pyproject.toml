@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "securelens"
-version = "0.1.0"
+version = "0.2.0"
 description = "AI-powered code vulnerability reviewer with CI/CD integration"
 authors = [{ name = "Ali Sarmad", email = "ali10sarmad@gmail.com" }]
 readme = "README.md"

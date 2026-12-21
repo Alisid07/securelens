@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Literal
 
+from . import __version__
 from .scanner import ScanResult, Severity
 
 
@@ -53,7 +54,7 @@ _SARIF_LEVEL = {
 def generate_json(results: list[ScanResult], indent: int = 2) -> str:
     payload = {
         "tool":       "SecureLens",
-        "version":    "0.1.0",
+        "version":    __version__,
         "generated":  datetime.now(timezone.utc).isoformat(),
         "summary": {
             "files_scanned":       len(results),
@@ -217,7 +218,7 @@ def generate_sarif(results: list[ScanResult]) -> str:
             "tool": {
                 "driver": {
                     "name": "SecureLens",
-                    "version": "0.1.0",
+                    "version": __version__,
                     "informationUri": "https://github.com/Alisid07/securelens",
                     "rules": list(rules_seen.values()),
                 }

@@ -31,6 +31,13 @@ class Settings:
             os.getenv("SECURELENS_MAX_FILE_SIZE", str(1 * 1024 * 1024))
         )
     )
+    cors_origins: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            origin.strip()
+            for origin in os.getenv("SECURELENS_CORS_ORIGINS", "").split(",")
+            if origin.strip()
+        )
+    )
 
 
 _settings: Settings | None = None

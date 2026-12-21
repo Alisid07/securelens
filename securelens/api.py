@@ -26,14 +26,14 @@ except ImportError:
     )
 
 from . import __version__
+from .config import get_settings
 from .exceptions import (
     FileTooLargeError,
     LLMProviderError,
     LLMTimeoutError,
     LLMVerificationError,
 )
-from .scanner import Scanner, PYTHON_RULES
-
+from .scanner import PYTHON_RULES, Scanner
 
 app = FastAPI(
     title="SecureLens API",
@@ -41,12 +41,17 @@ app = FastAPI(
     version=__version__,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def _configure_cors(app: FastAPI, allowed_origins: tuple[str, ...]) -> None:
+    if allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(allowed_origins),
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
+
+
+_configure_cors(app, get_settings().cors_origins)
 
 _scanner = Scanner()
 

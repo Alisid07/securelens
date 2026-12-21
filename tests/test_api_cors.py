@@ -59,3 +59,16 @@ def test_cors_origins_are_parsed_from_environment(monkeypatch):
         "https://app.example",
         "https://admin.example",
     )
+
+
+def test_demo_page_is_served_same_origin_and_renders_safely():
+    from securelens.api import app
+
+    response = TestClient(app).get("/ui")
+    assert response.status_code == 200
+    page = response.text
+    # Same-origin request, so the page works with CORS disabled.
+    assert 'fetch("/scan"' in page
+    # Results contain the scanned code; they must never be parsed as HTML.
+    assert "innerHTML" not in page
+    assert "textContent" in page

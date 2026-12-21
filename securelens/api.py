@@ -13,10 +13,12 @@ Endpoints:
 from __future__ import annotations
 
 import time
+from pathlib import Path
 from typing import Optional
 
 try:
     from fastapi import FastAPI, HTTPException
+    from fastapi.responses import HTMLResponse
     from fastapi.middleware.cors import CORSMiddleware
     from pydantic import BaseModel
 except ImportError:
@@ -54,6 +56,7 @@ def _configure_cors(app: FastAPI, allowed_origins: tuple[str, ...]) -> None:
 _configure_cors(app, get_settings().cors_origins)
 
 _scanner = Scanner()
+_UI_PAGE = Path(__file__).parent / "ui" / "index.html"
 
 
 # ─────────────────────────────────────────────
@@ -131,11 +134,18 @@ def list_rules():
         }
         for r in PYTHON_RULES
     ]
+@app.get("/ui", response_class=HTMLResponse, include_in_schema=False)
+def ui() -> HTMLResponse:
+    """Demo page, served from the API so its requests are same-origin."""
+    return HTMLResponse(_UI_PAGE.read_text(encoding="utf-8"))
+
+
 @app.get("/")
 def root():
     return {
         "app": "SecureLens API",
         "status": "running",
         "docs": "/docs",
-        "health": "/health"
+        "health": "/health",
+        "ui": "/ui",
     }

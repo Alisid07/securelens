@@ -396,11 +396,13 @@ directory scan, and the API returns HTTP 413.
 
 ## 🎯 Live Demo (Local)
 
-Frontend UI:
-frontend/index.html
+```bash
+pip install -e ".[web]"
+uvicorn securelens.api:app --port 8000
+```
 
-API Docs:
-http://127.0.0.1:8000/docs
+- Demo page: http://127.0.0.1:8000/ui (served by the API, so it works with CORS disabled)
+- API docs: http://127.0.0.1:8000/docs
 
 ## 📸 UI Preview
 

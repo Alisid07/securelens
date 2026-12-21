@@ -1,6 +1,8 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 <head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>SecureLens Dashboard</title>
   <style>
     body {
@@ -35,18 +37,22 @@
 
 <h1>🔐 SecureLens</h1>
 
+<label for="code">Python code to scan</label>
 <textarea id="code" placeholder="Paste your code here..."></textarea>
 
 <br>
-<button onclick="scan()">Scan Code</button>
+<button id="scan" type="button">Scan Code</button>
 
-<div class="result" id="result"></div>
+<pre class="result" id="result" aria-live="polite"></pre>
 
 <script>
+// Served by the API itself at /ui, so requests are same-origin and need no CORS.
 async function scan() {
   const code = document.getElementById("code").value;
+  const out = document.getElementById("result");
+  out.textContent = "Scanning…";
 
-  const res = await fetch("http://127.0.0.1:8000/scan", {
+  const res = await fetch("/scan", {
     method: "POST",
     headers: {
       "Content-Type": "application/json"
@@ -61,9 +67,10 @@ async function scan() {
 
   const data = await res.json();
 
-  document.getElementById("result").innerHTML =
-    "<pre>" + JSON.stringify(data, null, 2) + "</pre>";
+  // Plain text only: results contain the scanned code, which must not be parsed as HTML.
+  out.textContent = JSON.stringify(data, null, 2);
 }
+document.getElementById("scan").addEventListener("click", scan);
 </script>
 
 </body>

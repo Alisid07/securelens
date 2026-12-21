@@ -12,11 +12,6 @@ class FileTooLargeError(SecureLensError):
         )
 
 
-class UnsupportedLanguageError(SecureLensError):
-    def __init__(self, language: str) -> None:
-        self.language = language
-        super().__init__(f"No scanner is available for language '{language}'.")
-
 
 class LLMTimeoutError(SecureLensError):
     def __init__(self, provider: str, timeout: int) -> None:
@@ -27,8 +22,11 @@ class LLMTimeoutError(SecureLensError):
         )
 
 
-class RuleLoadError(SecureLensError):
-    def __init__(self, path: str, reason: str) -> None:
-        self.path = path
-        self.reason = reason
-        super().__init__(f"Failed to load rules from '{path}': {reason}")
+class LLMProviderError(SecureLensError):
+    def __init__(self, provider: str) -> None:
+        self.provider = provider
+        super().__init__(f"LLM provider '{provider}' request failed.")
+
+
+class LLMVerificationError(SecureLensError):
+    """Raised when an LLM verification response is invalid or incomplete."""

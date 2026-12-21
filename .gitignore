@@ -1,9 +1,13 @@
-.venv/
+# Python
 __pycache__/
-feature/free-productize-securelens
 *.pyc
+.venv/
+
+# Local secrets – copy .env.example to .env
 .env
 
-.env
-*.pyc
-main
+# Reports and build output
+scan-results.json
+build/
+dist/
+*.egg-info/

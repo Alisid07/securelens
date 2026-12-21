@@ -1,7 +1,7 @@
 """LLM backend factory and public re-exports."""
 from __future__ import annotations
 
-from securelens.llm.base import LLMClient
+from securelens.llm.base import FindingVerifier, LLMClient
 from securelens.llm.mock_client import MockLLMClient
 
 
@@ -36,7 +36,11 @@ def create_llm_client(provider: str | None = None) -> LLMClient:
             max_retries=settings.llm_max_retries,
         )
 
-    return MockLLMClient()
+    if resolved == "mock":
+        return MockLLMClient()
+    raise ValueError(
+        f"Unsupported LLM provider '{resolved}'. Choose mock, anthropic, or openai."
+    )
 
 
-__all__ = ["create_llm_client", "LLMClient", "MockLLMClient"]
+__all__ = ["create_llm_client", "LLMClient", "FindingVerifier", "MockLLMClient"]

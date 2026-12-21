@@ -95,8 +95,8 @@ SecureLens — Scan Complete
 │     ┌───────┴────────┐                           │
 │     ▼                ▼                           │
 │  Static Rules    LLM Client                      │
-│  (10 regex +     (MockLLMClient / OpenAI /       │
-│   AST patterns)   Anthropic — swappable)         │
+│  (10 regex       (MockLLMClient / OpenAI /       │
+│   rules)          Anthropic — swappable)         │
 │                                                  │
 │         ┌────────────────┐                       │
 │         │   Reporter     │                       │
@@ -109,8 +109,10 @@ SecureLens — Scan Complete
 
 ## Plugging in a Real LLM
 
-The `LLMClient` protocol is a single method: `review(code, findings) -> str`.
-Swap the backend without changing any other code:
+The `LLMClient` protocol supports narrative review, while provider clients also
+implement structured finding verification. Source is not sent to an external
+provider unless you explicitly request an LLM operation. Select a provider and
+invoke verification explicitly:
 
 ```python
 # openai_client.py
@@ -140,12 +142,30 @@ class OpenAIClient:
         )
         return response.choices[0].message.content
 
-# Usage
+# Explicit opt-in; source code and nearby context are sent to the configured provider.
 from securelens.scanner import Scanner
+from securelens.llm import create_llm_client
 
-scanner = Scanner(llm_client=OpenAIClient())
-result = scanner.scan_file(Path("app.py"))
+scanner = Scanner(llm_client=create_llm_client())
+result = scanner.scan_file(Path("app.py"), verify_findings=True)
 ```
+
+Verification returns one structured result per static finding with a stable
+finding ID, category, severity, confidence, evidence, status, explanation, and
+remediation. Statuses are `Supported`, `Likely false positive`, and `Uncertain`.
+Static findings remain present in scan results regardless of verification status;
+verification is advisory and never changes the static risk score or CI gate.
+
+CLI verification is opt-in:
+
+```bash
+SECURELENS_LLM_PROVIDER=openai securelens scan ./src --verify-findings
+```
+
+By default the scanner runs deterministically offline and does not transmit
+source code. `SECURELENS_LLM_PROVIDER` only chooses a backend; `--verify-findings`
+is the explicit opt-in for source transmission. The mock provider returns
+`Uncertain` rather than pretending to perform semantic analysis.
 
 ---
 
@@ -156,13 +176,18 @@ pip install securelens[web]
 uvicorn securelens.api:app --reload --port 8000
 ```
 
+Cross-origin browser requests are disabled by default. To allow a trusted
+frontend, set `SECURELENS_CORS_ORIGINS` to a comma-separated list of exact
+origins (for example, `https://app.example.com`). Do not use `*` for a
+deployed service.
+
 ```bash
 curl -X POST http://localhost:8000/scan \
   -H "Content-Type: application/json" \
   -d '{
     "code": "password = \"secret123\"\neval(user_input)",
     "filename": "app.py",
-    "use_llm": true
+    "verify_findings": true
   }'
 ```
 
@@ -183,9 +208,25 @@ Response:
       ...
     }
   ],
-  "llm_summary": "..."
+  "llm_summary": "",
+  "verification_results": [
+    {
+      "finding_id": "computed-finding-id",
+      "vulnerability_category": "eval() Usage",
+      "severity": "HIGH",
+      "confidence": 0.8,
+      "evidence": ["eval is called with user_input"],
+      "verification_status": "Supported",
+      "explanation": "The expression reaches eval without validation.",
+      "recommended_remediation": "Replace eval with a safe parser."
+    }
+  ]
 }
 ```
+
+`verify_findings` defaults to `false`. Setting it to `true` is explicit consent
+for this request to use the provider configured by `SECURELENS_LLM_PROVIDER`.
+The verifier receives the finding and a bounded five-line context on either side.
 
 ---
 
@@ -204,6 +245,87 @@ Add to your GitHub Actions workflow:
   with:
     sarif_file: results.sarif
 ```
+
+---
+
+## Reproducible Rule Benchmark
+
+Run the built-in synthetic benchmark locally:
+
+```bash
+python -m securelens benchmark
+python -m securelens benchmark --format json --output benchmark-results.json
+```
+
+The versioned dataset in `securelens/data/benchmark_cases.json` labels vulnerable and safe
+snippets. The report includes precision, recall, F1, false-positive rate,
+per-rule counts, and elapsed scan time. CI runs the same benchmark as a
+regression smoke check. These examples are intentionally small and synthetic;
+their scores are not representative of real-world detection accuracy and should
+not be presented as such.
+
+The report compares static-only detections with an AI-assisted verification
+projection. Only `Likely false positive` decisions with at least 80% model
+confidence are excluded from the projection; `Uncertain` and lower-confidence
+findings remain counted. Original static findings are never removed from the
+scan result. The default offline mock reports `Uncertain` for every finding, so
+equal default metrics are expected and do not measure real model performance.
+Use `--verify-findings` to explicitly send these synthetic snippets to the
+configured provider; record the provider/model when comparing results.
+
+The corpus is synthetic, maintained by SecureLens, and licensed under the
+project's MIT license; it does not contain a third-party benchmark dataset.
+Ground-truth labels are rule IDs expected in each snippet, so the benchmark
+measures this static ruleset's behavior on those cases rather than general
+vulnerability detection quality.
+
+### Compared with Bandit
+
+`benchmarks/compare_bandit.py` runs [Bandit](https://github.com/PyCQA/bandit),
+the standard open-source Python security linter, on the same cases with the same
+per-rule scoring. Bandit findings are translated to SecureLens rule IDs by an
+explicit mapping in the script (for example `B307 → PY005`). Bandit is run on the
+snippets as they are and again with the imports a real file would have, because
+some Bandit checks only fire when the module is imported.
+
+```bash
+pip install bandit
+python benchmarks/compare_bandit.py          # Markdown table
+python benchmarks/compare_bandit.py --json   # machine-readable
+```
+
+Result with Bandit 1.9.4 (22 cases, 220 rule labels):
+
+| Tool | Precision | Recall | False alarms | Misses |
+|---|---|---|---|---|
+| SecureLens 0.2.0 | 100% | 100% | 0 | 0 |
+| SecureLens 0.1.x (before comment/string masking) | 71.4% | 100% | 4 | 0 |
+| Bandit, snippets as-is | 100% | 90% | 0 | 1 (Flask debug needs the import) |
+| Bandit, with imports | 100% | 100% | 0 | 0 |
+
+What this does and does not show:
+
+- The first comparison exposed that all four SecureLens false alarms were text
+  inside comments or strings, which Bandit (being AST-based) never reports. That
+  led to the change in 0.2.0: rules now run on a view of the code with comments
+  blanked and plain string contents masked, and the SQL rule now flags queries
+  *built* with `%`, `+`, f-strings or `.format()` instead of any `%s` placeholder.
+- The fix was written after seeing these cases, so this corpus no longer tests it
+  independently. `tests/test_code_view.py` checks it on different examples, and on
+  SecureLens's own source the self-scan went from 10 findings (9 of them rule
+  descriptions) to 1 real one.
+- Matching Bandit here means matching it on these 10 patterns only. Bandit has
+  far more checks and real AST analysis; a larger, independently labelled corpus
+  is tracked in [#11](https://github.com/Alisid07/securelens/issues/11).
+
+### Known limitations
+
+- Rules are regular expressions applied line by line, so a query built in a
+  variable and executed later (`q = "..." % x` then `cursor.execute(q)`) and an
+  `except Exception:` followed by `pass` on the next line are not detected.
+- A method that shares a risky name is still reported, for example PyTorch's
+  `model.eval()` for PY005. The opt-in verification layer is meant to label such
+  findings, and the benchmark measures whether it does.
 
 ---
 
@@ -231,13 +353,18 @@ securelens/
 ├── securelens/                 # Core Python package
 │   ├── __init__.py             # Package metadata
 │   ├── scanner.py              # Static rules + Scanner engine + LLMClient protocol
-│   ├── reporter.py             # JSON / Markdown / SARIF report generation
+│   ├── reporter.py             # JSON / Markdown / SARIF / HTML report generation
+│   ├── benchmark.py            # Labeled benchmark: precision, recall, F1
+│   ├── config.py               # Settings from environment variables
 │   ├── cli.py                  # Command-line interface (python -m securelens)
 │   ├── api.py                  # FastAPI REST API service
-│   └── __main__.py             # Entrypoint for module execution
+│   ├── data/                   # Synthetic labeled benchmark cases
+│   └── llm/                    # Mock, OpenAI and Anthropic clients + verification
 │
-├── tests/
-│   └── test_scanner.py         # Pytest suite (25 tests)
+├── benchmarks/
+│   └── compare_bandit.py       # Same cases, scored for Bandit
+│
+├── tests/                      # Pytest suite (77 tests)
 │
 ├── examples/
 │   ├── example_vulnerable.py   # Insecure demo file for scanning
@@ -257,9 +384,13 @@ securelens/
 ## Running Tests
 
 ```bash
-pip install pytest
+pip install -e ".[dev,web]"
 pytest tests/ -v
 ```
+
+Files larger than `SECURELENS_MAX_FILE_SIZE` (default 1 MiB) are rejected:
+the CLI exits with code 2 for a single file, skips them with a warning in a
+directory scan, and the API returns HTTP 413.
 
 ---
 
@@ -277,11 +408,12 @@ http://127.0.0.1:8000/docs
 
 ## Roadmap
 
+- [ ] AST-based Python analysis (data flow from input to sink)
 - [ ] JavaScript / TypeScript rule engine
 - [ ] Dependency vulnerability scanning (CVE database lookup)
 - [ ] GitHub PR comment integration
 - [ ] VS Code extension
-- [ ] Support for Anthropic Claude as LLM backend
+- [x] Support for Anthropic Claude and OpenAI as LLM backends
 - [ ] Custom rule definition via YAML config
 
 ---

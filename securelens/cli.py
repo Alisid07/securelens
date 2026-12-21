@@ -18,11 +18,18 @@ Usage examples:
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
 from .scanner import Scanner, Severity, SEVERITY_SCORE
 from .reporter import write_report, generate_markdown, generate_json
+from .exceptions import (
+    FileTooLargeError,
+    LLMProviderError,
+    LLMTimeoutError,
+    LLMVerificationError,
+)
 
 
 SEVERITY_ORDER = [s.value for s in Severity]
@@ -63,6 +70,12 @@ def _print_console_summary(results) -> None:
             c = colour_map.get(v.severity.value, RESET)
             print(f"    {c}[{v.severity.value}]{RESET}  L{v.line}  {v.title}  ({v.rule_id})")
             print(f"           → {v.suggestion}")
+
+        for verification in result.verification_results:
+            print(
+                f"    AI verification: {verification.verification_status.value} "
+                f"({verification.confidence:.0%}) — {verification.explanation}"
+            )
 
         if result.llm_summary:
             print(f"\n    🤖 AI: {result.llm_summary}\n")
@@ -109,13 +122,86 @@ def main(argv: list[str] | None = None) -> int:
     scan_cmd.add_argument(
         "--no-llm",
         action="store_true",
-        help="Skip LLM review layer (faster for large codebases)",
+        help="Skip the narrative LLM summary (does not disable explicit verification)",
+    )
+    scan_cmd.add_argument(
+        "--verify-findings",
+        action="store_true",
+        help=(
+            "Opt in to structured verification; source code is sent to the configured "
+            "LLM provider when one is selected"
+        ),
     )
 
     # ── rules subcommand ─────────────────────────────────────
     sub.add_parser("rules", help="List all built-in rules")
 
+    # ── benchmark subcommand ─────────────────────────────────
+    benchmark_cmd = sub.add_parser(
+        "benchmark", help="Measure built-in rule precision and recall on labeled samples"
+    )
+    benchmark_cmd.add_argument(
+        "--dataset",
+        type=Path,
+        default=None,
+        help="Path to a version 1 benchmark JSON dataset",
+    )
+    benchmark_cmd.add_argument(
+        "--format", choices=["json", "markdown"], default="markdown",
+        help="Benchmark report format (default: markdown)",
+    )
+    benchmark_cmd.add_argument(
+        "--output", type=Path, default=None, help="Write the report to this file",
+    )
+    benchmark_cmd.add_argument(
+        "--verify-findings",
+        action="store_true",
+        help=(
+            "Opt in to using the configured external provider for synthetic benchmark "
+            "snippets; the default is the offline mock"
+        ),
+    )
+
     args = parser.parse_args(argv)
+
+    if args.command == "benchmark":
+        from .benchmark import DEFAULT_DATASET, run_benchmark
+
+        try:
+            scanner = Scanner()
+            provider_name = None
+            if args.verify_findings:
+                from .llm import create_llm_client
+
+                scanner = Scanner(llm_client=create_llm_client())
+                from .config import get_settings
+
+                provider_name = get_settings().llm_provider
+            result = run_benchmark(
+                scanner=scanner,
+                dataset_path=args.dataset or DEFAULT_DATASET,
+                provider_name=provider_name or "offline mock",
+            )
+        except (
+            ValueError,
+            ImportError,
+            LLMProviderError,
+            LLMTimeoutError,
+            LLMVerificationError,
+        ) as exc:
+            print(f"[error] {exc}", file=sys.stderr)
+            return 2
+        if args.format == "json":
+            output = json.dumps(result, indent=2)
+        else:
+            from .benchmark import format_markdown
+
+            output = format_markdown(result)
+        if args.output:
+            args.output.write_text(output + "\n", encoding="utf-8")
+        else:
+            print(output)
+        return 0
 
     # ── rules listing ────────────────────────────────────────
     if args.command == "rules":
@@ -129,17 +215,46 @@ def main(argv: list[str] | None = None) -> int:
 
     # ── scan ─────────────────────────────────────────────────
     target: Path = args.target
-    scanner = Scanner()
-    use_llm = not args.no_llm
+    verify_findings = args.verify_findings
 
     if not target.exists():
         print(f"[error] Path not found: {target}", file=sys.stderr)
         return 2
 
-    if target.is_file():
-        results = [scanner.scan_file(target, use_llm=use_llm)]
-    else:
-        results = scanner.scan_directory(target, use_llm=use_llm)
+    try:
+        scanner = Scanner()
+        if verify_findings:
+            from .llm import create_llm_client
+
+            scanner = Scanner(llm_client=create_llm_client())
+        use_llm = not args.no_llm and not verify_findings
+        if target.is_file():
+            results = [
+                scanner.scan_file(
+                    target, use_llm=use_llm, verify_findings=verify_findings
+                )
+            ]
+        else:
+            results = scanner.scan_directory(
+                target, use_llm=use_llm, verify_findings=verify_findings
+            )
+    except (
+        ImportError,
+        ValueError,
+        FileTooLargeError,
+        LLMProviderError,
+        LLMTimeoutError,
+        LLMVerificationError,
+    ) as exc:
+        print(f"[error] {exc}", file=sys.stderr)
+        return 2
+
+    for skipped_path, skipped_size in scanner.skipped_files:
+        print(
+            f"[warning] Skipped {skipped_path} ({skipped_size:,} bytes): larger than "
+            f"SECURELENS_MAX_FILE_SIZE ({scanner.max_file_size:,} bytes).",
+            file=sys.stderr,
+        )
 
     if not results:
         print("[SecureLens] No scannable files found.")

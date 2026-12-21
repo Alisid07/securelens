@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from pathlib import Path
 
 
 @dataclass
@@ -32,13 +31,11 @@ class Settings:
             os.getenv("SECURELENS_MAX_FILE_SIZE", str(1 * 1024 * 1024))
         )
     )
-    # Directory containing YAML rule files
-    rules_dir: Path = field(
-        default_factory=lambda: Path(
-            os.getenv(
-                "SECURELENS_RULES_DIR",
-                str(Path(__file__).parent / "rules"),
-            )
+    cors_origins: tuple[str, ...] = field(
+        default_factory=lambda: tuple(
+            origin.strip()
+            for origin in os.getenv("SECURELENS_CORS_ORIGINS", "").split(",")
+            if origin.strip()
         )
     )
 

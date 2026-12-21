@@ -3,8 +3,13 @@ from __future__ import annotations
 
 import time
 
-from securelens.exceptions import LLMTimeoutError
-from securelens.scanner import Vulnerability
+from securelens.exceptions import LLMProviderError, LLMTimeoutError
+from securelens.scanner import VerificationResult, Vulnerability
+from securelens.llm.verification import (
+    VERIFICATION_SYSTEM_PROMPT,
+    build_verification_message,
+    parse_verification_response,
+)
 
 _SYSTEM_PROMPT = """\
 You are an expert application security engineer reviewing Python source code.
@@ -79,10 +84,44 @@ class AnthropicClient:
 
             except anthropic.RateLimitError:
                 if attempt == self._max_retries - 1:
-                    raise
+                    raise LLMProviderError("anthropic") from None
                 time.sleep(2 ** (attempt + 1))
 
             except anthropic.APIError:
-                raise  # non-retriable (auth, bad request, etc.)
+                raise LLMProviderError("anthropic") from None
+
+        raise RuntimeError("Unreachable")  # pragma: no cover
+
+    def verify_findings(
+        self, code: str, static_findings: list[Vulnerability]
+    ) -> list[VerificationResult]:
+        """Verify each finding using bounded code context and a strict JSON response."""
+        import anthropic
+
+        message = build_verification_message(code, static_findings)
+        for attempt in range(self._max_retries):
+            try:
+                response = self._client.messages.create(
+                    model=self._model,
+                    max_tokens=1200,
+                    system=VERIFICATION_SYSTEM_PROMPT,
+                    messages=[{"role": "user", "content": message}],
+                    timeout=self._timeout,
+                )
+                content = response.content[0].text
+                return parse_verification_response(content, static_findings)
+
+            except anthropic.APITimeoutError as exc:
+                if attempt == self._max_retries - 1:
+                    raise LLMTimeoutError("anthropic", self._timeout) from exc
+                time.sleep(2**attempt)
+
+            except anthropic.RateLimitError:
+                if attempt == self._max_retries - 1:
+                    raise LLMProviderError("anthropic") from None
+                time.sleep(2 ** (attempt + 1))
+
+            except anthropic.APIError:
+                raise LLMProviderError("anthropic") from None
 
         raise RuntimeError("Unreachable")  # pragma: no cover

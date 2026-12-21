@@ -25,21 +25,33 @@ except ImportError:
         "  pip install securelens[web]"
     )
 
-from .scanner import Scanner, PYTHON_RULES
-
+from . import __version__
+from .config import get_settings
+from .exceptions import (
+    FileTooLargeError,
+    LLMProviderError,
+    LLMTimeoutError,
+    LLMVerificationError,
+)
+from .scanner import PYTHON_RULES, Scanner
 
 app = FastAPI(
     title="SecureLens API",
     description="AI-powered code vulnerability reviewer",
-    version="0.1.0",
+    version=__version__,
 )
 
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+def _configure_cors(app: FastAPI, allowed_origins: tuple[str, ...]) -> None:
+    if allowed_origins:
+        app.add_middleware(
+            CORSMiddleware,
+            allow_origins=list(allowed_origins),
+            allow_methods=["GET", "POST"],
+            allow_headers=["Content-Type"],
+        )
+
+
+_configure_cors(app, get_settings().cors_origins)
 
 _scanner = Scanner()
 
@@ -52,7 +64,8 @@ class ScanRequest(BaseModel):
     code:     str
     filename: Optional[str] = "snippet.py"
     language: Optional[str] = "python"
-    use_llm:  Optional[bool] = True
+    use_llm:  bool = False
+    verify_findings: bool = False
 
 
 class HealthResponse(BaseModel):
@@ -69,7 +82,7 @@ class HealthResponse(BaseModel):
 def health():
     return HealthResponse(
         status="ok",
-        version="0.1.0",
+        version=__version__,
         timestamp=time.time(),
     )
 
@@ -79,12 +92,29 @@ def scan(request: ScanRequest):
     if not request.code.strip():
         raise HTTPException(status_code=400, detail="Code cannot be empty.")
 
-    result = _scanner.scan_code(
-        code=request.code,
-        filename=request.filename or "snippet.py",
-        language=request.language or "python",
-        use_llm=request.use_llm if request.use_llm is not None else True,
-    )
+    try:
+        scanner = _scanner
+        if request.verify_findings:
+            from .llm import create_llm_client
+
+            scanner = Scanner(llm_client=create_llm_client())
+        result = scanner.scan_code(
+            code=request.code,
+            filename=request.filename or "snippet.py",
+            language=request.language or "python",
+            use_llm=request.use_llm,
+            verify_findings=request.verify_findings,
+        )
+    except FileTooLargeError as exc:
+        raise HTTPException(status_code=413, detail=str(exc)) from exc
+    except LLMTimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc)) from exc
+    except (LLMProviderError, LLMVerificationError) as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    except ImportError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     return result.to_dict()
 
 

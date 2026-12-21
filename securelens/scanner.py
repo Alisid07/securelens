@@ -8,13 +8,18 @@ compatible provider via the LLMClient protocol.
 
 from __future__ import annotations
 
-import ast
+import hashlib
+import io
+import math
 import re
-import textwrap
+import tokenize
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Protocol, runtime_checkable
+
+from securelens.config import get_settings
+from securelens.exceptions import FileTooLargeError, LLMVerificationError
 
 
 # ─────────────────────────────────────────────
@@ -50,8 +55,14 @@ class Vulnerability:
     suggestion:  str
     cwe:         str = ""
 
+    @property
+    def finding_id(self) -> str:
+        identity = f"{self.file}\0{self.rule_id}\0{self.line}".encode("utf-8")
+        return hashlib.sha256(identity).hexdigest()[:16]
+
     def to_dict(self) -> dict:
         return {
+            "finding_id":  self.finding_id,
             "rule_id":     self.rule_id,
             "title":       self.title,
             "description": self.description,
@@ -64,6 +75,69 @@ class Vulnerability:
         }
 
 
+class VerificationStatus(str, Enum):
+    SUPPORTED = "Supported"
+    LIKELY_FALSE_POSITIVE = "Likely false positive"
+    UNCERTAIN = "Uncertain"
+
+
+@dataclass
+class VerificationResult:
+    finding_id: str
+    vulnerability_category: str
+    severity: Severity
+    confidence: float
+    evidence: list[str]
+    verification_status: VerificationStatus
+    explanation: str
+    recommended_remediation: str
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.finding_id, str)
+            or not self.finding_id
+            or not isinstance(self.vulnerability_category, str)
+            or not self.vulnerability_category
+        ):
+            raise ValueError("Verification results require a finding ID and category.")
+        if (
+            isinstance(self.confidence, bool)
+            or not isinstance(self.confidence, (int, float))
+            or not 0 <= self.confidence <= 1
+            or not math.isfinite(self.confidence)
+        ):
+            raise ValueError("Verification confidence must be a finite value from 0 to 1.")
+        if not isinstance(self.verification_status, VerificationStatus):
+            raise ValueError("Verification status must be a supported VerificationStatus.")
+        if not isinstance(self.severity, Severity):
+            raise ValueError("Verification severity must be a Severity.")
+        if (
+            not isinstance(self.evidence, list)
+            or not self.evidence
+            or any(not isinstance(item, str) or not item.strip() for item in self.evidence)
+        ):
+            raise ValueError("Verification evidence must be a non-empty list of text.")
+        if (
+            not isinstance(self.explanation, str)
+            or not self.explanation.strip()
+            or not isinstance(self.recommended_remediation, str)
+            or not self.recommended_remediation.strip()
+        ):
+            raise ValueError("Verification explanation and remediation must be non-empty.")
+
+    def to_dict(self) -> dict:
+        return {
+            "finding_id": self.finding_id,
+            "vulnerability_category": self.vulnerability_category,
+            "severity": self.severity.value,
+            "confidence": self.confidence,
+            "evidence": self.evidence,
+            "verification_status": self.verification_status.value,
+            "explanation": self.explanation,
+            "recommended_remediation": self.recommended_remediation,
+        }
+
+
 @dataclass
 class ScanResult:
     file:            str
@@ -71,6 +145,7 @@ class ScanResult:
     vulnerabilities: list[Vulnerability] = field(default_factory=list)
     llm_summary:     str = ""
     scan_time_ms:    float = 0.0
+    verification_results: list[VerificationResult] = field(default_factory=list)
 
     @property
     def risk_score(self) -> int:
@@ -92,6 +167,7 @@ class ScanResult:
             "vulnerabilities": [v.to_dict() for v in self.vulnerabilities],
             "llm_summary":     self.llm_summary,
             "scan_time_ms":    self.scan_time_ms,
+            "verification_results": [v.to_dict() for v in self.verification_results],
         }
 
 
@@ -105,6 +181,17 @@ class LLMClient(Protocol):
 
     def review(self, code: str, static_findings: list[Vulnerability]) -> str:
         """Return a natural-language security analysis of the code."""
+        ...
+
+
+@runtime_checkable
+class FindingVerifier(Protocol):
+    """Optional structured reviewer for findings already produced by the scanner."""
+
+    def verify_findings(
+        self, code: str, static_findings: list[Vulnerability]
+    ) -> list[VerificationResult]:
+        """Return exactly one evidence-backed verification per static finding."""
         ...
 
 
@@ -146,6 +233,28 @@ class MockLLMClient:
         template = rng.choice(self._TEMPLATES)
         return template.format(n=n, top_issue=top_issue)
 
+    def verify_findings(
+        self, code: str, static_findings: list[Vulnerability]
+    ) -> list[VerificationResult]:
+        return [
+            VerificationResult(
+                finding_id=finding.finding_id,
+                vulnerability_category=finding.title,
+                severity=finding.severity,
+                confidence=0.5,
+                evidence=[
+                    f"Static rule {finding.rule_id} matched line {finding.line}; "
+                    "the offline mock does not semantically confirm or reject it."
+                ],
+                verification_status=VerificationStatus.UNCERTAIN,
+                explanation=(
+                    "Offline mock verification is intentionally uncertain and does "
+                    "not claim model-level security analysis."
+                ),
+                recommended_remediation=finding.suggestion,
+            )
+            for finding in static_findings
+        ]
 
 # ─────────────────────────────────────────────
 # Static rule engine
@@ -177,11 +286,18 @@ PYTHON_RULES: list[Rule] = [
     Rule(
         rule_id="PY002",
         title="SQL Injection Risk",
+        # Matched against code whose plain string contents are masked (see
+        # _code_view), so a "%s" placeholder inside the query is not a finding;
+        # building the query with %, +, f-strings or .format() is.
         pattern=re.compile(
-            r'execute\s*\(\s*["\'].*%[s\d]|execute\s*\(\s*f["\']|execute\s*\(\s*.*\.format\('
+            r'execute(?:many)?\s*\(\s*(?:'
+            r'["\'][^"\']*["\']\s*[%+]'  # "..." % x   or   "..." + x
+            r'|[fF]["\']'  # f"...{x}..."
+            r'|["\'][^"\']*["\']\s*\.format\('  # "...".format(x)
+            r')'
         ),
         severity=Severity.HIGH,
-        description="String interpolation detected inside a SQL execute() call.",
+        description="The SQL passed to execute() is built with string formatting or concatenation.",
         suggestion="Use parameterised queries: cursor.execute('SELECT * FROM t WHERE id = %s', (user_id,))",
         cwe="CWE-89",
     ),
@@ -270,8 +386,16 @@ class Scanner:
     an LLM client for a deeper contextual review.
     """
 
-    def __init__(self, llm_client: LLMClient | None = None):
-        self._llm = llm_client or MockLLMClient()
+    def __init__(
+        self, llm_client: LLMClient | None = None, max_file_size: int | None = None
+    ):
+        self._llm = llm_client if llm_client is not None else MockLLMClient()
+        # Upper bound on bytes scanned per file or snippet (SECURELENS_MAX_FILE_SIZE).
+        self.max_file_size = (
+            max_file_size if max_file_size is not None else get_settings().max_file_size
+        )
+        # Files skipped by scan_directory() because they exceeded max_file_size.
+        self.skipped_files: list[tuple[str, int]] = []
 
     def scan_code(
         self,
@@ -279,18 +403,27 @@ class Scanner:
         filename: str = "<stdin>",
         language: str = "python",
         use_llm: bool = True,
+        verify_findings: bool = False,
     ) -> ScanResult:
         import time
+
+        size = len(code.encode("utf-8"))
+        if size > self.max_file_size:
+            raise FileTooLargeError(filename, size, self.max_file_size)
 
         t0 = time.perf_counter()
 
         findings: list[Vulnerability] = []
         rules = PYTHON_RULES if language == "python" else []
         lines = code.splitlines()
+        # Rules run on a view of the code without comments or plain string
+        # contents, so text that only *mentions* a risky call is not reported.
+        code_lines = _code_view(code).splitlines() if rules else lines
 
         for i, line in enumerate(lines, start=1):
+            code_line = code_lines[i - 1] if i - 1 < len(code_lines) else line
             for rule in rules:
-                if rule.pattern.search(line):
+                if rule.pattern.search(code_line):
                     findings.append(
                         Vulnerability(
                             rule_id=rule.rule_id,
@@ -312,6 +445,40 @@ class Scanner:
         if use_llm:
             llm_summary = self._llm.review(code, findings)
 
+        verifications: list[VerificationResult] = []
+        if verify_findings and findings:
+            verifier = getattr(self._llm, "verify_findings", None)
+            if verifier is None:
+                raise TypeError(
+                    "The configured LLM client does not support structured finding "
+                    "verification."
+                )
+            verifications = verifier(code, findings)
+            if not isinstance(verifications, list):
+                raise LLMVerificationError(
+                    "LLM verifier must return a list of structured verification results."
+                )
+            if any(not isinstance(result, VerificationResult) for result in verifications):
+                raise LLMVerificationError(
+                    "LLM verifier returned an invalid structured result."
+                )
+            expected_ids = {finding.finding_id for finding in findings}
+            actual_ids = [result.finding_id for result in verifications]
+            if len(actual_ids) != len(set(actual_ids)) or set(actual_ids) != expected_ids:
+                raise LLMVerificationError(
+                    "LLM verifier must return exactly one result for every static finding."
+                )
+            finding_by_id = {finding.finding_id: finding for finding in findings}
+            for result in verifications:
+                finding = finding_by_id[result.finding_id]
+                if (
+                    result.vulnerability_category != finding.title
+                    or result.severity != finding.severity
+                ):
+                    raise LLMVerificationError(
+                        f"LLM verifier changed immutable metadata for {result.finding_id}."
+                    )
+
         elapsed_ms = (time.perf_counter() - t0) * 1000
 
         return ScanResult(
@@ -320,21 +487,87 @@ class Scanner:
             vulnerabilities=findings,
             llm_summary=llm_summary,
             scan_time_ms=round(elapsed_ms, 2),
+            verification_results=verifications,
         )
 
-    def scan_file(self, path: Path, use_llm: bool = True) -> ScanResult:
+    def scan_file(
+        self, path: Path, use_llm: bool = True, verify_findings: bool = False
+    ) -> ScanResult:
+        size = path.stat().st_size
+        if size > self.max_file_size:
+            raise FileTooLargeError(str(path), size, self.max_file_size)
         code = path.read_text(encoding="utf-8", errors="replace")
         lang = _detect_language(path)
-        return self.scan_code(code, filename=str(path), language=lang, use_llm=use_llm)
+        return self.scan_code(
+            code,
+            filename=str(path),
+            language=lang,
+            use_llm=use_llm,
+            verify_findings=verify_findings,
+        )
 
     def scan_directory(
-        self, directory: Path, use_llm: bool = True, extensions: tuple[str, ...] = (".py",)
+        self,
+        directory: Path,
+        use_llm: bool = True,
+        extensions: tuple[str, ...] = (".py",),
+        verify_findings: bool = False,
     ) -> list[ScanResult]:
         results = []
+        self.skipped_files = []
         for path in sorted(directory.rglob("*")):
             if path.is_file() and path.suffix in extensions:
-                results.append(self.scan_file(path, use_llm=use_llm))
+                try:
+                    results.append(
+                        self.scan_file(
+                            path, use_llm=use_llm, verify_findings=verify_findings
+                        )
+                    )
+                except FileTooLargeError as exc:
+                    # Never drop a file silently: callers report skipped_files.
+                    self.skipped_files.append((exc.path, exc.size))
         return results
+
+
+def _code_view(code: str) -> str:
+    """Return `code` with comments blanked and plain string contents masked.
+
+    Line and column positions are preserved, so findings still point at the
+    original line. Quotes stay in place and string contents become "x", which
+    keeps patterns like `password = "..."` working while text inside strings,
+    docstrings and comments can no longer match a rule. f-strings are left
+    unchanged because their {placeholders} are code. If the snippet cannot be
+    tokenized (for example, incomplete code), the original text is returned.
+    """
+    lines = code.splitlines(keepends=True)
+    chars = [list(line) for line in lines]
+    try:
+        tokens = list(tokenize.generate_tokens(io.StringIO(code).readline))
+    except (tokenize.TokenError, IndentationError, SyntaxError):
+        return code
+
+    def blank(start: tuple[int, int], end: tuple[int, int], fill: str) -> None:
+        (srow, scol), (erow, ecol) = start, end
+        for row in range(srow, erow + 1):
+            line = chars[row - 1]
+            first = scol if row == srow else 0
+            last = ecol if row == erow else len(line)
+            for col in range(first, last):
+                if line[col] not in "\r\n":
+                    line[col] = fill
+
+    for tok in tokens:
+        if tok.type == tokenize.COMMENT:
+            blank(tok.start, tok.end, " ")
+        elif tok.type == tokenize.STRING:
+            prefix_len = len(tok.string) - len(tok.string.lstrip("rRbBuUfF"))
+            if "f" in tok.string[:prefix_len].lower():
+                continue  # f-string on Python < 3.12: keep, placeholders are code
+            body = tok.string[prefix_len:]
+            quote = body[:3] if body[:3] in ('"""', "'''") else body[:1]
+            (srow, scol), (erow, ecol) = tok.start, tok.end
+            blank((srow, scol + prefix_len + len(quote)), (erow, ecol - len(quote)), "x")
+    return "".join("".join(line) for line in chars)
 
 
 def _detect_language(path: Path) -> str:

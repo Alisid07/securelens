@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import os
 from dataclasses import dataclass, field
-from pathlib import Path
 
 
 @dataclass
@@ -30,15 +29,6 @@ class Settings:
     max_file_size: int = field(
         default_factory=lambda: int(
             os.getenv("SECURELENS_MAX_FILE_SIZE", str(1 * 1024 * 1024))
-        )
-    )
-    # Directory containing YAML rule files
-    rules_dir: Path = field(
-        default_factory=lambda: Path(
-            os.getenv(
-                "SECURELENS_RULES_DIR",
-                str(Path(__file__).parent / "rules"),
-            )
         )
     )
 

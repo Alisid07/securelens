@@ -45,22 +45,25 @@ cp .env.example .env   # then fill in any keys you need
 securelens/
 ├── config.py                   # Settings (env-var backed)
 ├── exceptions.py               # Typed exception hierarchy
-├── scanner.py                  # Core models (Severity, Vulnerability, ScanResult, Rule)
+├── scanner.py                  # Rules (PY001–PY010), models and the Scanner
 ├── reporter.py                 # JSON / Markdown / SARIF / HTML report generators
+├── benchmark.py                # Offline labeled benchmark (precision, recall, F1)
 ├── cli.py                      # Command-line interface
-├── rules/
-│   ├── loader.py               # YAML rule loader
-│   ├── python_rules.yaml       # Built-in Python rules (PY001–PY012)
-│   └── javascript_rules.yaml   # Built-in JavaScript rules (JS001–JS012)
-├── llm/
-│   ├── base.py                 # LLMClient Protocol
-│   ├── mock_client.py          # Offline stub
-│   ├── anthropic_client.py     # Anthropic Claude backend
-│   └── openai_client.py        # OpenAI ChatCompletion backend
-└── languages/
-    ├── python/scanner.py       # Two-pass AST + regex scanner
-    └── javascript/scanner.py   # Regex-based JS/TS scanner
+├── api.py                      # FastAPI service
+├── data/benchmark_cases.json   # Synthetic labeled benchmark cases
+└── llm/
+    ├── base.py                 # LLMClient / FindingVerifier protocols
+    ├── verification.py         # Prompt and strict response validation
+    ├── mock_client.py          # Offline stub
+    ├── anthropic_client.py     # Anthropic Claude backend
+    └── openai_client.py        # OpenAI backend
+benchmarks/
+└── compare_bandit.py           # Same benchmark cases, scored for Bandit
 ```
+
+The scanner is Python-only and rule-based (one regex per rule, applied line by
+line). JavaScript/TypeScript support and AST-based checks are on the roadmap,
+not implemented.
 
 ---
 
@@ -86,51 +89,28 @@ The test suite must pass on Python 3.10, 3.11, and 3.12 before a PR is merged.
 
 ## Writing a New Rule
 
-### Option A — YAML (recommended for simple regex rules)
-
-Add an entry to `securelens/rules/python_rules.yaml` (or create a new YAML
-file and load it via `load_rules()`):
-
-```yaml
-- id: PY013
-  title: My New Rule
-  severity: HIGH          # CRITICAL | HIGH | MEDIUM | LOW | INFO
-  cwe: CWE-XXX
-  pattern: |-
-    regex_pattern_here
-  description: >-
-    What risk this detects and why it matters.
-  suggestion: >-
-    How to fix the issue.
-```
-
-Run `python -m securelens rules` to verify the rule loads correctly.
-
-### Option B — AST check (for context-aware Python rules)
-
-Add a `visit_*` method or a private check method to `_SecurityVisitor` in
-`securelens/languages/python/scanner.py`, appending to `self.findings` with:
+Rules live in `PYTHON_RULES` in `securelens/scanner.py`. Add a `Rule` with the
+next free ID:
 
 ```python
-self.findings.append((
-    node,       # AST node (used to get line number)
-    "PY999",    # rule_id
-    "Title",    # title
-    "CWE-XXX",  # cwe
-    Severity.HIGH,
-    "Description of the risk.",
-    "Remediation suggestion.",
-))
+Rule(
+    rule_id="PY011",
+    title="My New Rule",
+    severity=Severity.HIGH,
+    cwe="CWE-XXX",
+    pattern=re.compile(r"regex_pattern_here"),
+    description="What risk this detects and why it matters.",
+    suggestion="How to fix the issue.",
+),
 ```
 
-### Rule ID namespaces
+Then:
 
-| Prefix | Language     | Range       |
-|--------|--------------|-------------|
-| PY     | Python       | PY001–PY199 |
-| JS     | JavaScript   | JS001–JS099 |
-| TS     | TypeScript   | TS001–TS099 |
-| GEN    | Language-agnostic | GEN001+ |
+1. Add at least one vulnerable and one safe case for the rule to
+   `securelens/data/benchmark_cases.json`, and label the expected rule IDs.
+2. Run `python -m securelens benchmark` and check the rule's precision and
+   recall before and after.
+3. Run `python -m securelens rules` to confirm it is listed.
 
 ---
 

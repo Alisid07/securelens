@@ -176,6 +176,11 @@ pip install securelens[web]
 uvicorn securelens.api:app --reload --port 8000
 ```
 
+Cross-origin browser requests are disabled by default. To allow a trusted
+frontend, set `SECURELENS_CORS_ORIGINS` to a comma-separated list of exact
+origins (for example, `https://app.example.com`). Do not use `*` for a
+deployed service.
+
 ```bash
 curl -X POST http://localhost:8000/scan \
   -H "Content-Type: application/json" \

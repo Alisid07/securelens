@@ -8,6 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- Dependency-free Python AST scanning for source-to-sink paths involving SQL,
+  shell commands, filesystem paths, outbound requests, and unsafe deserialization.
+- Finding confidence metadata and same-file/rule/line duplicate suppression.
+- Python AST regression tests for vulnerable flows, safe examples, comments,
+  string literals, source locations, stable IDs, and invalid syntax fallback.
+
+### Changed
+- Existing 10 regex rules and their labeled benchmark remain unchanged.
+- JavaScript/TypeScript scanning is deferred to a separate change.
+
 ## [0.2.0] — 2026-12-22
 
 ### Added

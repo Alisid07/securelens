@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from securelens.scanner import PYTHON_REGEX_RULES, Scanner, VerificationStatus
+from securelens.scanner import PYTHON_RULES, Scanner, VerificationStatus
 
 
 DEFAULT_DATASET = Path(__file__).resolve().parent / "data" / "benchmark_cases.json"
@@ -34,7 +34,7 @@ def load_dataset(path: Path = DEFAULT_DATASET) -> tuple[dict[str, Any], list[Ben
     if not isinstance(payload.get("cases"), list) or not payload["cases"]:
         raise ValueError("Benchmark dataset must contain a non-empty cases array.")
 
-    rule_ids = {rule.rule_id for rule in PYTHON_REGEX_RULES}
+    rule_ids = {rule.rule_id for rule in PYTHON_RULES}
     cases: list[BenchmarkCase] = []
     seen_ids: set[str] = set()
     for index, item in enumerate(payload["cases"]):
@@ -169,7 +169,7 @@ def run_benchmark(
     provider_name = provider_name or (
         "configured verifier" if custom_scanner else "offline mock"
     )
-    rule_ids = {rule.rule_id for rule in PYTHON_REGEX_RULES}
+    rule_ids = {rule.rule_id for rule in PYTHON_RULES}
     modes = ("static_only", "ai_verified")
     totals = {mode: {"tp": 0, "fp": 0, "fn": 0} for mode in modes}
     per_rule = {

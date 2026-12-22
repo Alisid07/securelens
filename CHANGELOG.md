@@ -15,8 +15,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Python AST regression tests for vulnerable flows, safe examples, comments,
   string literals, source locations, stable IDs, and invalid syntax fallback.
 
+- Seven labelled benchmark cases for source-to-sink rules (two-step SQL, path
+  traversal, SSRF, and four safe counterparts); the benchmark now covers all 12
+  rules.
+
 ### Changed
-- Existing 10 regex rules and their labeled benchmark remain unchanged.
+- Function parameters are no longer treated as untrusted. Only request data,
+  `input()` and stdin are sources. The earlier behaviour reported ordinary
+  helpers (`def load(path): open(path)`) and added four false alarms on
+  SecureLens and six popular libraries; it now adds none.
+- Existing 10 regex rules are unchanged.
 - JavaScript/TypeScript scanning is deferred to a separate change.
 
 ## [0.2.0] — 2026-12-22

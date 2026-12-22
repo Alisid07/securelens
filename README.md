@@ -19,14 +19,15 @@ SecureLens combines a fast static rule engine with an LLM review layer to surfac
 - **CI/CD gate** — `--fail-on HIGH` exits with code 1 to block deployments
 - **Zero required dependencies** — core engine is pure Python stdlib; web/LLM extras are optional
 
-AST source-to-sink tracking is intentionally intraprocedural and conservative:
-it recognizes common request/input sources and selected Python sinks, but does
+AST source-to-sink tracking is intentionally intraprocedural and conservative.
+Sources are web-request data (`request.args`, `request.form`, `request.data`, …),
+`input()` and `sys.stdin`; function parameters are **not** treated as untrusted,
+so ordinary helpers such as `def load(path): open(path)` are not reported. It does
 not model sanitizers, aliases across complex control flow, interprocedural calls,
 or framework-specific trust boundaries. Findings have stable file/rule/line IDs
 and include a confidence value; confidence is heuristic metadata, not a
-probability or a security guarantee. The labeled smoke benchmark remains limited
-to the original 10 regex rules and is not a representative accuracy claim.
-JavaScript and TypeScript scanning are not included in this release.
+probability or a security guarantee. JavaScript and TypeScript scanning are not
+included.
 
 ---
 
@@ -303,14 +304,20 @@ python benchmarks/compare_bandit.py          # Markdown table
 python benchmarks/compare_bandit.py --json   # machine-readable
 ```
 
-Result with Bandit 1.9.4 (22 cases, 220 rule labels):
+Result with Bandit 1.9.4 (29 cases, 12 rules, 348 rule labels):
 
 | Tool | Precision | Recall | False alarms | Misses |
 |---|---|---|---|---|
-| SecureLens 0.2.0 | 100% | 100% | 0 | 0 |
-| SecureLens 0.1.x (before comment/string masking) | 71.4% | 100% | 4 | 0 |
-| Bandit, snippets as-is | 100% | 90% | 0 | 1 (Flask debug needs the import) |
-| Bandit, with imports | 100% | 100% | 0 | 0 |
+| SecureLens (regex + AST) | 100% | 100% | 0 | 0 |
+| Bandit, snippets as-is | 100% | 76.9% | 0 | 3 |
+| Bandit, with imports | 100% | 84.6% | 0 | 2 |
+
+On the original 22 cases and 10 regex rules both tools score 100%; SecureLens
+0.1.x scored 71.4% precision there (4 false alarms) before comment/string
+masking. Bandit's remaining misses are the path-traversal (PY011) and SSRF
+(PY012) cases, where the input reaches `open()` or `requests.get()` through a
+variable: Bandit has no data-flow rule for those. It does catch the two-step SQL
+case, through B608 on the line that builds the query.
 
 What this does and does not show:
 
@@ -323,15 +330,23 @@ What this does and does not show:
   independently. `tests/test_code_view.py` checks it on different examples, and on
   SecureLens's own source the self-scan went from 10 findings (9 of them rule
   descriptions) to 1 real one.
-- Matching Bandit here means matching it on these 10 patterns only. Bandit has
-  far more checks and real AST analysis; a larger, independently labelled corpus
-  is tracked in [#11](https://github.com/Alisid07/securelens/issues/11).
+- The 7 source-to-sink cases (3 vulnerable, 4 safe) were written by this project
+  after the AST scanner existed, so they show intended behaviour, not independent
+  accuracy. On real code the check is different: on six popular libraries
+  (requests, flask, werkzeug, jinja2, fastapi, httpx) and on SecureLens itself,
+  the AST rules add no findings, after an earlier version that treated function
+  parameters as untrusted added four false alarms there.
+- Matching Bandit on these patterns does not make SecureLens a Bandit replacement:
+  Bandit has far more checks. A larger, independently labelled corpus is tracked
+  in [#11](https://github.com/Alisid07/securelens/issues/11).
 
 ### Known limitations
 
-- Rules are regular expressions applied line by line, so a query built in a
-  variable and executed later (`q = "..." % x` then `cursor.execute(q)`) and an
-  `except Exception:` followed by `pass` on the next line are not detected.
+- A query built in a variable and executed later is detected only when the data
+  comes from a recognised source (request, `input()`, stdin) in the same function.
+  Data passed in through parameters or across functions is not tracked.
+- `except Exception:` followed by `pass` on the next line is not detected (the
+  PY008 rule is line-based).
 - A method that shares a risky name is still reported, for example PyTorch's
   `model.eval()` for PY005. The opt-in verification layer is meant to label such
   findings, and the benchmark measures whether it does.
@@ -352,6 +367,8 @@ What this does and does not show:
 | PY009 | MEDIUM   | CWE-338  | Insecure randomness (`random`)       |
 | PY010 | HIGH     | CWE-295  | SSL verification disabled            |
 | PY008 | LOW      | CWE-390  | Broad exception suppression          |
+| PY011 | HIGH     | CWE-22   | Path traversal (request data → file path, AST) |
+| PY012 | HIGH     | CWE-918  | SSRF (request data → outbound URL, AST) |
 
 ---
 
@@ -373,7 +390,7 @@ securelens/
 ├── benchmarks/
 │   └── compare_bandit.py       # Same cases, scored for Bandit
 │
-├── tests/                      # Pytest suite (77 tests)
+├── tests/                      # Pytest suite (103 tests)
 │
 ├── examples/
 │   ├── example_vulnerable.py   # Insecure demo file for scanning

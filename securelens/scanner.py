@@ -13,6 +13,7 @@ import io
 import math
 import re
 import tokenize
+import ast
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
@@ -54,6 +55,16 @@ class Vulnerability:
     snippet:     str
     suggestion:  str
     cwe:         str = ""
+    confidence:  float = 0.85
+
+    def __post_init__(self) -> None:
+        if (
+            isinstance(self.confidence, bool)
+            or not isinstance(self.confidence, (int, float))
+            or not 0 <= self.confidence <= 1
+            or not math.isfinite(self.confidence)
+        ):
+            raise ValueError("Finding confidence must be a finite value from 0 to 1.")
 
     @property
     def finding_id(self) -> str:
@@ -72,6 +83,7 @@ class Vulnerability:
             "snippet":     self.snippet,
             "suggestion":  self.suggestion,
             "cwe":         self.cwe,
+            "confidence":  self.confidence,
         }
 
 
@@ -264,7 +276,7 @@ class MockLLMClient:
 class Rule:
     rule_id:    str
     title:      str
-    pattern:    re.Pattern
+    pattern:    re.Pattern | None
     severity:   Severity
     description: str
     suggestion: str
@@ -373,7 +385,264 @@ PYTHON_RULES: list[Rule] = [
         suggestion="Remove verify=False. If using a custom CA, pass verify='/path/to/ca-bundle.crt'.",
         cwe="CWE-295",
     ),
+    Rule(
+        rule_id="PY011",
+        title="Path Traversal",
+        pattern=None,
+        severity=Severity.HIGH,
+        description="A caller-controlled path may escape an intended filesystem boundary.",
+        suggestion="Resolve and validate paths against an allowed base directory, and reject traversal segments.",
+        cwe="CWE-22",
+    ),
+    Rule(
+        rule_id="PY012",
+        title="Server-Side Request Forgery",
+        pattern=None,
+        severity=Severity.HIGH,
+        description="A caller-controlled URL may cause the server to make unintended network requests.",
+        suggestion="Allowlist destinations and validate schemes and resolved hosts before making requests.",
+        cwe="CWE-918",
+    ),
 ]
+
+PYTHON_REGEX_RULES = [rule for rule in PYTHON_RULES if rule.pattern is not None]
+PYTHON_AST_RULES = [rule for rule in PYTHON_RULES if rule.pattern is None]
+
+
+# ─────────────────────────────────────────────
+# Context-aware scanner adapters
+# ─────────────────────────────────────────────
+
+def _rule_by_id(rule_id: str) -> Rule | None:
+    return next(
+        (rule for rule in (*PYTHON_REGEX_RULES, *PYTHON_AST_RULES) if rule.rule_id == rule_id),
+        None,
+    )
+
+
+def _finding(
+    rule_id: str,
+    filename: str,
+    line: int,
+    snippet: str,
+    confidence: float,
+) -> Vulnerability | None:
+    rule = _rule_by_id(rule_id)
+    if rule is None:
+        return None
+    return Vulnerability(
+        rule_id=rule.rule_id,
+        title=rule.title,
+        description=rule.description,
+        severity=rule.severity,
+        file=filename,
+        line=max(1, line),
+        snippet=snippet.strip()[:120],
+        suggestion=rule.suggestion,
+        cwe=rule.cwe,
+        confidence=confidence,
+    )
+
+
+def _call_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        prefix = _call_name(node.value)
+        return f"{prefix}.{node.attr}" if prefix else node.attr
+    return ""
+
+
+def _root_name(node: ast.AST) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return _root_name(node.value)
+    if isinstance(node, ast.Subscript):
+        return _root_name(node.value)
+    if isinstance(node, ast.Call):
+        return _root_name(node.func)
+    return ""
+
+
+def _python_expression_tainted(node: ast.AST, tainted: set[str]) -> bool:
+    if isinstance(node, ast.Name):
+        return node.id in tainted
+    if isinstance(node, ast.Attribute):
+        root = _root_name(node)
+        name = _call_name(node)
+        return root in tainted or root == "request" or name.startswith("request.")
+    if isinstance(node, ast.Subscript):
+        return _root_name(node) in tainted or _root_name(node) == "request"
+    if isinstance(node, ast.Call):
+        name = _call_name(node.func)
+        if name in {"input", "raw_input"} or name.startswith("request."):
+            return True
+        if name in {
+            "request.get",
+            "request.get_json",
+            "request.form",
+            "request.args",
+            "request.json",
+            "request.data",
+            "request.cookies",
+            "request.values",
+            "sys.stdin.read",
+        }:
+            return True
+        return any(
+            _python_expression_tainted(value, tainted)
+            for value in [*node.args, *(keyword.value for keyword in node.keywords)]
+        )
+    if isinstance(node, ast.FormattedValue):
+        return _python_expression_tainted(node.value, tainted)
+    if isinstance(node, ast.JoinedStr):
+        return any(
+            _python_expression_tainted(value, tainted)
+            for value in node.values
+            if isinstance(value, ast.FormattedValue)
+        )
+    if isinstance(node, (ast.BinOp, ast.BoolOp, ast.Compare)):
+        children = ast.iter_child_nodes(node)
+        return any(_python_expression_tainted(child, tainted) for child in children)
+    if isinstance(node, (ast.List, ast.Tuple, ast.Set, ast.Dict)):
+        return any(_python_expression_tainted(child, tainted) for child in ast.iter_child_nodes(node))
+    return False
+
+
+class PythonASTScanner:
+    """Dependency-free Python AST scanner with basic source-to-sink tracking."""
+
+    language = "python"
+
+    def scan(self, code: str, filename: str) -> list[Vulnerability]:
+        try:
+            tree = ast.parse(code, filename=filename)
+        except (SyntaxError, ValueError):
+            return []
+
+        findings: list[Vulnerability] = []
+        lines = code.splitlines()
+
+        def snippet(line: int) -> str:
+            return lines[line - 1] if 0 < line <= len(lines) else ""
+
+        def add(rule_id: str, line: int, confidence: float = 0.95) -> None:
+            finding = _finding(rule_id, filename, line, snippet(line), confidence)
+            if finding is not None:
+                findings.append(finding)
+
+        def walk_statements(statements: list[ast.stmt], tainted: set[str]) -> None:
+            for statement in statements:
+                if isinstance(statement, ast.Assign):
+                    value_tainted = _python_expression_tainted(statement.value, tainted)
+                    for target in statement.targets:
+                        if isinstance(target, ast.Name):
+                            if value_tainted:
+                                tainted.add(target.id)
+                            else:
+                                tainted.discard(target.id)
+                            if isinstance(statement.value, ast.Constant):
+                                if (
+                                    isinstance(statement.value.value, str)
+                                    and len(statement.value.value) >= 4
+                                    and re.search(
+                                        r"(password|secret|api[_-]?key|token|passwd)",
+                                        target.id,
+                                        re.IGNORECASE,
+                                    )
+                                ):
+                                    add("PY001", statement.lineno)
+                elif isinstance(statement, ast.AnnAssign) and isinstance(statement.target, ast.Name):
+                    if statement.value is not None:
+                        value_tainted = _python_expression_tainted(statement.value, tainted)
+                        if value_tainted:
+                            tainted.add(statement.target.id)
+                        else:
+                            tainted.discard(statement.target.id)
+                elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    function_tainted = set(tainted)
+                    function_tainted.update(
+                        arg.arg
+                        for arg in [*statement.args.posonlyargs, *statement.args.args, *statement.args.kwonlyargs]
+                    )
+                    walk_statements(statement.body, function_tainted)
+                elif isinstance(statement, ast.If):
+                    walk_statements(statement.body, set(tainted))
+                    walk_statements(statement.orelse, set(tainted))
+                elif isinstance(statement, (ast.For, ast.AsyncFor, ast.While)):
+                    walk_statements(statement.body, set(tainted))
+                    walk_statements(statement.orelse, set(tainted))
+                elif isinstance(statement, (ast.With, ast.AsyncWith)):
+                    walk_statements(statement.body, set(tainted))
+                elif isinstance(statement, ast.Try):
+                    walk_statements(statement.body, set(tainted))
+                    for handler in statement.handlers:
+                        walk_statements(handler.body, set(tainted))
+                    walk_statements(statement.orelse, set(tainted))
+                    walk_statements(statement.finalbody, set(tainted))
+
+                for node in ast.walk(statement):
+                    if not isinstance(node, ast.Call):
+                        continue
+                    name = _call_name(node.func)
+                    args = node.args
+
+                    if name.endswith(".execute") or name.endswith(".executemany"):
+                        if args and _python_expression_tainted(args[0], tainted):
+                            add("PY002", node.lineno)
+                    elif name in {"os.system", "os.popen", "subprocess.run", "subprocess.call", "subprocess.Popen"}:
+                        first_arg_tainted = bool(args and _python_expression_tainted(args[0], tainted))
+                        shell_true = any(
+                            isinstance(keyword.value, ast.Constant) and keyword.value.value is True
+                            for keyword in node.keywords
+                            if keyword.arg == "shell"
+                        )
+                        if name in {"os.system", "os.popen"} or (shell_true and first_arg_tainted):
+                            add("PY003", node.lineno)
+                    elif name in {"pickle.load", "pickle.loads"}:
+                        if args and _python_expression_tainted(args[0], tainted):
+                            add("PY004", node.lineno)
+                    elif name in {"open", "send_file"}:
+                        if args and _python_expression_tainted(args[0], tainted):
+                            add("PY011", node.lineno)
+                    elif name.endswith(".read_text") or name.endswith(".write_text"):
+                        if isinstance(node.func, ast.Attribute) and _python_expression_tainted(node.func.value, tainted):
+                            add("PY011", node.lineno)
+                    elif name in {
+                        "requests.get",
+                        "requests.post",
+                        "requests.put",
+                        "requests.patch",
+                        "requests.delete",
+                        "urllib.request.urlopen",
+                        "httpx.get",
+                        "httpx.post",
+                    }:
+                        if args and _python_expression_tainted(args[0], tainted):
+                            add("PY012", node.lineno)
+
+        walk_statements(tree.body, set())
+        return findings
+
+
+def _deduplicate_findings(findings: list[Vulnerability]) -> list[Vulnerability]:
+    """Collapse repeated rule matches at the same file and line."""
+    unique: dict[tuple[str, str, int], Vulnerability] = {}
+    for finding in findings:
+        key = (finding.file, finding.rule_id, finding.line)
+        existing = unique.get(key)
+        if existing is None or finding.confidence > existing.confidence:
+            unique[key] = finding
+
+    return sorted(
+        unique.values(),
+        key=lambda finding: (
+            -SEVERITY_SCORE[finding.severity],
+            finding.line,
+            finding.rule_id,
+        ),
+    )
 
 
 # ─────────────────────────────────────────────
@@ -414,7 +683,7 @@ class Scanner:
         t0 = time.perf_counter()
 
         findings: list[Vulnerability] = []
-        rules = PYTHON_RULES if language == "python" else []
+        rules = PYTHON_REGEX_RULES if language == "python" else []
         lines = code.splitlines()
         # Rules run on a view of the code without comments or plain string
         # contents, so text that only *mentions* a risky call is not reported.
@@ -423,7 +692,7 @@ class Scanner:
         for i, line in enumerate(lines, start=1):
             code_line = code_lines[i - 1] if i - 1 < len(code_lines) else line
             for rule in rules:
-                if rule.pattern.search(code_line):
+                if rule.pattern is not None and rule.pattern.search(code_line):
                     findings.append(
                         Vulnerability(
                             rule_id=rule.rule_id,
@@ -437,6 +706,11 @@ class Scanner:
                             cwe=rule.cwe,
                         )
                     )
+
+        if language == "python":
+            findings.extend(PythonASTScanner().scan(code, filename))
+
+        findings = _deduplicate_findings(findings)
 
         # Sort: most severe first
         findings.sort(key=lambda v: SEVERITY_SCORE[v.severity], reverse=True)
@@ -571,5 +845,5 @@ def _code_view(code: str) -> str:
 
 
 def _detect_language(path: Path) -> str:
-    mapping = {".py": "python", ".js": "javascript", ".ts": "typescript"}
+    mapping = {".py": "python"}
     return mapping.get(path.suffix, "unknown")

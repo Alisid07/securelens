@@ -12,12 +12,21 @@ SecureLens combines a fast static rule engine with an LLM review layer to surfac
 
 ## Features
 
-- **10 built-in security rules** covering OWASP Top 10 patterns (hardcoded secrets, SQL injection, insecure deserialization, weak hashing, and more)
+- **Python static analysis** combines the existing 10 regex rules with stdlib AST checks for tainted SQL, command, path, network-request, and deserialization sinks
 - **LLM review layer** — pluggable architecture; swap in OpenAI GPT-4, Anthropic Claude, or run offline with the mock stub
 - **Three report formats** — JSON (CI-friendly), Markdown (PR comments), SARIF (GitHub Advanced Security)
 - **FastAPI web service** — scan code snippets via REST API
 - **CI/CD gate** — `--fail-on HIGH` exits with code 1 to block deployments
 - **Zero required dependencies** — core engine is pure Python stdlib; web/LLM extras are optional
+
+AST source-to-sink tracking is intentionally intraprocedural and conservative:
+it recognizes common request/input sources and selected Python sinks, but does
+not model sanitizers, aliases across complex control flow, interprocedural calls,
+or framework-specific trust boundaries. Findings have stable file/rule/line IDs
+and include a confidence value; confidence is heuristic metadata, not a
+probability or a security guarantee. The labeled smoke benchmark remains limited
+to the original 10 regex rules and is not a representative accuracy claim.
+JavaScript and TypeScript scanning are not included in this release.
 
 ---
 

@@ -561,12 +561,12 @@ class PythonASTScanner:
                         else:
                             tainted.discard(statement.target.id)
                 elif isinstance(statement, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    function_tainted = set(tainted)
-                    function_tainted.update(
-                        arg.arg
-                        for arg in [*statement.args.posonlyargs, *statement.args.args, *statement.args.kwonlyargs]
-                    )
-                    walk_statements(statement.body, function_tainted)
+                    # Parameters are not treated as untrusted: a helper such as
+                    # `def load(path): open(path)` is not a vulnerability by itself.
+                    # Only request/input/stdin data is a source (see
+                    # _python_expression_tainted); taint from the enclosing scope
+                    # is kept for closures.
+                    walk_statements(statement.body, set(tainted))
                 elif isinstance(statement, ast.If):
                     walk_statements(statement.body, set(tainted))
                     walk_statements(statement.orelse, set(tainted))

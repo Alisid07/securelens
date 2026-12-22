@@ -1,58 +1,78 @@
 {
   "schema_version": 1,
-  "description": "Small synthetic smoke benchmark for SecureLens built-in Python rules. Not a representative accuracy claim.",
+  "description": "Small synthetic smoke benchmark for SecureLens built-in Python rules (regex and AST source-to-sink). Not a representative accuracy claim.",
   "provenance": "Synthetic examples authored for SecureLens; no external corpus is included.",
   "license": "MIT",
   "cases": [
     {
       "id": "hardcoded-password",
       "code": "password = \"benchmark-placeholder-not-a-secret\"",
-      "expected_rules": ["PY001"]
+      "expected_rules": [
+        "PY001"
+      ]
     },
     {
       "id": "formatted-sql",
       "code": "cursor.execute(\"SELECT * FROM users WHERE id = %s\" % user_id)",
-      "expected_rules": ["PY002"]
+      "expected_rules": [
+        "PY002"
+      ]
     },
     {
       "id": "shell-command",
       "code": "os.system(\"convert \" + user_input)",
-      "expected_rules": ["PY003"]
+      "expected_rules": [
+        "PY003"
+      ]
     },
     {
       "id": "pickle-input",
       "code": "profile = pickle.loads(request_body)",
-      "expected_rules": ["PY004"]
+      "expected_rules": [
+        "PY004"
+      ]
     },
     {
       "id": "dynamic-eval",
       "code": "result = eval(user_expression)",
-      "expected_rules": ["PY005"]
+      "expected_rules": [
+        "PY005"
+      ]
     },
     {
       "id": "weak-hash",
       "code": "digest = hashlib.md5(payload).hexdigest()",
-      "expected_rules": ["PY006"]
+      "expected_rules": [
+        "PY006"
+      ]
     },
     {
       "id": "debug-server",
       "code": "app.run(debug=True)",
-      "expected_rules": ["PY007"]
+      "expected_rules": [
+        "PY007"
+      ]
     },
     {
       "id": "suppressed-exception",
       "code": "try:\n    process()\nexcept Exception: pass",
-      "expected_rules": ["PY008"]
+      "expected_rules": [
+        "PY008"
+      ]
     },
     {
       "id": "weak-random-token",
       "code": "token = random.choice(alphabet)",
-      "expected_rules": ["PY009"]
+      "expected_rules": [
+        "PY009"
+      ]
     },
     {
       "id": "disabled-tls",
       "code": "requests.get(endpoint, verify=False)",
-      "expected_rules": ["PY010"]
+      "expected_rules": [
+        "PY010"
+      ]
     },
     {
       "id": "safe-parameterized-query",
@@ -112,6 +132,47 @@
     {
       "id": "documentation-mentions-password",
       "code": "documentation = 'password = \"example-only\"'",
+      "expected_rules": []
+    },
+    {
+      "id": "two-step-sql-from-request",
+      "code": "query = \"SELECT * FROM users WHERE name = '%s'\" % request.args[\"name\"]\ncursor.execute(query)",
+      "expected_rules": [
+        "PY002"
+      ]
+    },
+    {
+      "id": "path-from-request",
+      "code": "filename = request.args[\"file\"]\nwith open(filename) as handle:\n    data = handle.read()",
+      "expected_rules": [
+        "PY011"
+      ]
+    },
+    {
+      "id": "ssrf-from-request",
+      "code": "url = request.args[\"url\"]\nresponse = requests.get(url, timeout=5)",
+      "expected_rules": [
+        "PY012"
+      ]
+    },
+    {
+      "id": "safe-two-step-constant-query",
+      "code": "query = \"SELECT id FROM users\"\ncursor.execute(query)",
+      "expected_rules": []
+    },
+    {
+      "id": "safe-helper-opens-parameter",
+      "code": "def load(path):\n    with open(path) as handle:\n        return handle.read()",
+      "expected_rules": []
+    },
+    {
+      "id": "safe-client-uses-configured-url",
+      "code": "def ping(base_url):\n    return requests.get(base_url + \"/health\", timeout=5)",
+      "expected_rules": []
+    },
+    {
+      "id": "safe-constant-path",
+      "code": "with open(\"config.yaml\") as handle:\n    settings = handle.read()",
       "expected_rules": []
     }
   ]

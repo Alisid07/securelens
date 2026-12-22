@@ -26,8 +26,8 @@ def test_benchmark_reports_static_and_mock_verification_separately():
         assert static[key] == ai_verified[key]
     assert result["llm_comparison"]["status_counts"]["Uncertain"] > 0
     assert result["dataset"]["case_count"] > 0
-    assert result["dataset"]["rule_count"] == 10
-    assert static["true_positives"] == 10
+    assert result["dataset"]["rule_count"] == 12
+    assert static["true_positives"] == 13
     assert static["false_positives"] == 0
     assert static["false_negatives"] == 0
     assert "do not measure model accuracy" in format_markdown(result)
